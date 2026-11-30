@@ -4,7 +4,6 @@
 
 **[下载 Windows 版 EXE](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
 
-## 40 秒看懂论文小窗
 
 https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 
