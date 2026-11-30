@@ -4,6 +4,10 @@
 
 **[下载 Windows 版 EXE](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
 
+## 40 秒看懂论文小窗
+
+https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
+
 ## 小窗里能做什么
 
 - **📄 拖进 PDF 就开读**。在本机解析论文文字和插图，双栏正文可以重排到窄窗口里。看图、公式或复杂表格时，随时切回 PDF 原页。
