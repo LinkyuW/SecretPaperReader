@@ -326,10 +326,11 @@ async function showOriginal(entry, page, geometry, text, scan, active) {
   return frame;
 }
 
-async function showPage(scrollTop = 0) {
+async function showPage({ keepPosition = false } = {}) {
   if (!pdf) return;
   const active = ++rendering;
-  displayedPage = null;
+  const previousPage = keepPosition ? displayedPage : null;
+  if (!keepPosition) displayedPage = null;
   selectedRange = null;
   const number = pageNumber;
   const selectionMode = mode;
@@ -338,7 +339,7 @@ async function showPage(scrollTop = 0) {
   closeTranslation();
   ui.viewport.setAttribute("aria-busy", "true");
   syncNavigation();
-  showNotice("正在读取第 " + number + " 页…");
+  if (!previousPage) showNotice("正在读取第 " + number + " 页…");
 
   try {
     const entry = cacheEntry(number);
@@ -352,6 +353,7 @@ async function showPage(scrollTop = 0) {
     let layout;
     if (selectionMode === "reading") layout = await pageLayout(entry, page, geometry, text);
     if (active !== rendering) return;
+    let content;
     if (layout?.hasText) {
       const hasFigures = layout.blocks.some(block => block.kind === "figure");
       entry.highlights ??= readingHighlights(state).catch(error => {
@@ -362,18 +364,31 @@ async function showPage(scrollTop = 0) {
         hasFigures ? pageCanvas(entry, page, geometry) : null, entry.highlights
       ]);
       if (active !== rendering) return;
+      content = readingContent(layout.blocks, canvas, geometry, highlights, state.bindings);
+    }
+
+    const scrollTop = previousPage ? ui.viewport.scrollTop : 0;
+    if (content) {
+      if (previousPage) {
+        const translations = new Map();
+        for (const { text, value } of previousPage.bindings) {
+          if (value) translations.set(text, value);
+        }
+        for (const binding of state.bindings) binding.value = translations.get(binding.text);
+      }
       ui.paper.classList.remove("original");
-      ui.paper.replaceChildren(readingContent(layout.blocks, canvas, geometry, highlights, state.bindings));
+      ui.paper.replaceChildren(content);
     } else {
       state.frame = await showOriginal(entry, page, geometry, text, layout?.hasText === false, active);
     }
     if (active === rendering) {
       displayedPage = state;
-      ui.viewport.scrollTop = scrollTop;
       refreshReadingLanguage();
+      ui.viewport.scrollTop = scrollTop;
     }
   } catch (error) {
     if (active !== rendering) return;
+    displayedPage = null;
     console.warn(error);
     showNotice(selectionMode === "reading" ? "这一页重排失败，可点「原页」查看。" : "这一页暂时无法显示，可尝试重新打开 PDF。");
   } finally {
@@ -522,12 +537,12 @@ async function saveHighlight() {
     loadingTask = nextTask;
     nextTask = null;
     pdf = updated;
+    pageCache = new Map();
     await paperTranslation.replaceDocument(updated, updatedDigest);
     source.size = bytes.length;
     source.digest = updatedDigest;
-    pageCache = new Map();
+    await showPage({ keepPosition: true });
     previous?.destroy().catch(() => {});
-    await showPage(ui.viewport.scrollTop);
     showStatus("已保存到原 PDF");
   } catch (error) {
     console.warn(error);
