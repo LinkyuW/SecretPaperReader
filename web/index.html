@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://api.mymemory.translated.net; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>论文小窗</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="reader.mjs"></script>
+</head>
+<body>
+  <header class="toolbar" id="toolbar">
+    <button class="open" id="open" type="button">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 15.5V5.4a1.4 1.4 0 0 1 1.4-1.4h4.2l1.5 1.6h4.7a1.4 1.4 0 0 1 1.4 1.4v2M2.5 15.5l2.4-5.6h12.6l-2.4 5.6H2.5Z"/></svg>
+      打开 PDF
+    </button>
+    <input type="file" accept=".pdf,application/pdf" id="file" hidden>
+    <div class="view-switch" role="group" aria-label="阅读模式">
+      <button id="reading-view" type="button" aria-pressed="true">阅读</button>
+      <button id="page-view" type="button" aria-pressed="false">原页</button>
+    </div>
+    <button class="pin" id="pin" type="button" aria-label="窗口置顶" aria-pressed="false" title="窗口置顶" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m11 2.8 6.2 6.2-2.5.7-2.6 2.7-.4 2.3-6.4-6.4 2.3-.4 2.7-2.6.7-2.5ZM3.3 16.7l5.2-5.2"/></svg>
+      <span>置顶</span>
+    </button>
+    <button class="appearance-button" id="appearance-button" type="button" aria-label="外观设置" title="外观设置" aria-haspopup="dialog" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4l.6 2.4 1.8 1 2.4-.7 2 3.4-1.8 1.7v2.4l1.8 1.7-2 3.4-2.4-.7-1.8 1L14 21h-4l-.6-2.4-1.8-1-2.4.7-2-3.4L5 13.2v-2.4L3.2 9.1l2-3.4 2.4.7 1.8-1L10 3Z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+  </header>
+  <main id="viewport" class="viewport" tabindex="0" aria-label="论文阅读区域" aria-busy="true">
+    <article id="paper" class="paper"></article>
+  </main>
+
+  <div id="drop-target" class="drop-target" hidden><span>松开鼠标，打开 PDF</span></div>
+  <div id="context" class="context" role="menu" aria-label="阅读菜单" hidden>
+    <button id="highlight" role="menuitem" type="button">高光并保存到 PDF</button>
+    <button id="translate" role="menuitem" type="button">在线翻译成简体中文</button>
+    <button id="copy-text" role="menuitem" type="button">复制选中文字</button>
+    <div id="context-pages" role="group" aria-label="论文操作" hidden>
+      <button id="previous" role="menuitem" type="button" disabled>上一页</button>
+      <button id="next" role="menuitem" type="button" disabled>下一页</button>
+      <button id="jump" role="menuitem" type="button" aria-haspopup="dialog">跳转到页码</button>
+      <button id="open-paper-translation" role="menuitem" type="button" aria-haspopup="dialog">全文翻译</button>
+    </div>
+    <div id="context-view" role="group" aria-label="界面显示" hidden>
+      <button id="context-toolbar" role="menuitemcheckbox" aria-checked="true" type="button">
+        <span class="menu-check" aria-hidden="true">✓</span>显示工具栏
+      </button>
+      <button id="context-appearance" role="menuitem" type="button">外观设置</button>
+    </div>
+  </div>
+  <div id="reader-status" class="reader-status" role="status" hidden></div>
+  <section id="translation" class="translation" aria-labelledby="translation-label" hidden>
+    <header>
+      <strong id="translation-label">简体中文</strong>
+      <button id="close-translation" class="close" type="button" aria-label="关闭翻译">×</button>
+    </header>
+    <p id="translation-text" aria-live="polite"></p>
+    <footer>
+      <small id="translation-source"></small>
+      <button id="copy-translation" type="button" hidden>复制译文</button>
+    </footer>
+  </section>
+  <dialog id="paper-translation" aria-labelledby="paper-translation-title">
+    <header>
+      <strong id="paper-translation-title">全文翻译</strong>
+      <button id="close-paper-translation" class="close" type="button" aria-label="关闭全文翻译设置">×</button>
+    </header>
+    <div class="view-switch paper-language-switch" role="group" aria-label="论文显示语言">
+      <button type="button" data-reading-language="source" aria-pressed="true">原文</button>
+      <button type="button" data-reading-language="zh" aria-pressed="false">全中文</button>
+      <button type="button" data-reading-language="parallel" aria-pressed="false">中英对照</button>
+    </div>
+    <p class="paper-translation-note">全文文字会分段发送给选中的翻译服务。译文保存在本机，未译段落暂时显示原文。</p>
+    <form id="paper-translation-form" method="dialog">
+      <label class="translation-provider-row" for="translation-provider">
+        <span>翻译服务</span>
+        <select id="translation-provider">
+          <option value="mymemory">MyMemory</option>
+          <option value="azure">Azure AI Translator</option>
+        </select>
+      </label>
+      <details id="mymemory-settings" class="paper-provider-options">
+        <summary>免费额度设置</summary>
+        <label for="paper-translation-email">邮箱（可选）</label>
+        <input id="paper-translation-email" type="email" spellcheck="false" autocomplete="off">
+        <small>邮箱会随请求发给 MyMemory，可提高免费额度。</small>
+      </details>
+      <div id="azure-settings" class="paper-provider-options" hidden>
+        <label for="azure-api-key">Azure API Key</label>
+        <input id="azure-api-key" type="password" maxlength="256" spellcheck="false" autocomplete="off">
+        <label for="azure-region">资源区域</label>
+        <input id="azure-region" type="text" maxlength="64" placeholder="如 eastus，全局资源可留空" spellcheck="false" autocomplete="off">
+        <button id="apply-azure" type="button">应用 Azure Key</button>
+        <small>Key 仅在本次运行中保留。</small>
+        <small id="azure-settings-status" role="status"></small>
+      </div>
+      <progress id="paper-translation-progress" aria-label="已处理页数" value="0" max="1" hidden></progress>
+      <p id="paper-translation-status" role="status"></p>
+      <details class="paper-provider-options cache-options">
+        <summary>译文缓存</summary>
+        <div class="cache-actions">
+          <button id="clear-current-paper" type="button">清除本篇</button>
+          <button id="clear-all-papers" type="button">清除全部</button>
+        </div>
+        <div id="clear-cache-confirmation" hidden>
+          <p id="clear-cache-question"></p>
+          <div class="cache-actions">
+            <button id="cancel-clear-cache" type="button">取消</button>
+            <button id="confirm-clear-cache" type="button">确认清除</button>
+          </div>
+        </div>
+      </details>
+      <div class="paper-translation-actions">
+        <button id="start-paper-translation" type="submit">开始全文翻译</button>
+        <button id="pause-paper-translation" type="button" hidden>暂停</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="page-jump" aria-labelledby="page-jump-title">
+    <header>
+      <strong id="page-jump-title">跳转到页码</strong>
+      <button id="close-page-jump" class="close" type="button" aria-label="关闭页码跳转">×</button>
+    </header>
+    <form id="page-jump-form" method="dialog">
+      <label for="page-number">页码</label>
+      <div class="page-jump-controls">
+        <input id="page-number" type="number" inputmode="numeric" min="1" step="1" required>
+        <span id="page-total"></span>
+        <button type="submit">跳转</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="figure-dialog" aria-label="查看大图">
+    <header><button id="close-figure" class="close" type="button" aria-label="关闭图片">×</button></header>
+    <div id="large-figure"></div>
+  </dialog>
+  <dialog id="appearance" aria-labelledby="appearance-title">
+    <header>
+      <strong id="appearance-title">外观</strong>
+      <button id="close-appearance" class="close" type="button" aria-label="关闭外观设置">×</button>
+    </header>
+    <label class="opacity-label" for="window-opacity">
+      <span>窗口不透明度</span>
+      <output id="opacity-value" for="window-opacity">100%</output>
+    </label>
+    <input id="window-opacity" type="range" min="20" max="100" value="100">
+    <div class="color-row">
+      <span>背景颜色</span>
+      <span class="color-value">
+        <span class="color-swatch" aria-hidden="true"></span>
+        <input id="color-value" type="text" aria-label="背景色值" title="也可输入 HEX 色值" placeholder="默认" maxlength="7" spellcheck="false" autocomplete="off">
+      </span>
+    </div>
+    <div class="appearance-actions">
+      <button id="pick-screen-color" type="button" title="点击后在屏幕上取色，Esc 取消">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m9.2 5.9 4.9 4.9m-3.5-3.6 3.5-3.5a1.55 1.55 0 1 1 2.2 2.2l-3.5 3.5m.1.3-6.2 6.2-2.9.4.4-2.9 6.2-6.2"/></svg>
+        屏幕取色
+      </button>
+      <button id="reset-appearance" type="button">恢复默认</button>
+    </div>
+    <label class="toolbar-option"><input id="show-toolbar" type="checkbox" checked>显示工具栏</label>
+    <p id="appearance-status" role="status"></p>
+  </dialog>
+</body>
+</html>
