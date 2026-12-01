@@ -2,7 +2,9 @@
 
 手头有篇论文想看，但是领导一直在你的身后晃悠？打开SPR，把界面设置成你工作页面的颜色，调低透明度，美美阅读论文，不再烦恼于导师的催促。
 
-**[下载 Windows 版 exe](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
+Got a paper you want to read, but your boss keeps hovering behind you? Open SPR, match the interface color to your work screen, dial down the opacity, and read in peace — no more worrying about your advisor's nagging.
+
+**[下载 Windows 版 exe/Download](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
 
 
 https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
@@ -15,6 +17,11 @@ https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 - **🎨 和工作页面用同一个背景色**。点「屏幕取色」后到工作页面点一下，小窗立刻和工作页面同样颜色。还可以调整窗口透明度和大小，设置置顶，隐藏工具栏。
 - **📚 译到哪儿，下次接着看**。重开同一份 PDF，先前翻译的文本仍然保留，让宝贵的翻译额度不白白浪费。
 
+- 📄 Drag in a PDF and start reading. Text and figures are parsed locally and reflowed inside the window. Switch back to the original PDF any time for images, equations, or complex tables.
+- 🌏 Translate English papers into Chinese for free. The project uses MyMemory's free quota for selection translation, full-text translation, and side-by-side Chinese–English paragraphs. You can also bring your own Azure AI Translator key and use Azure's free service — a month's quota is more than enough.
+- 🖍️ Highlights synced to the PDF. Select text, right-click "Highlight and save to PDF", and the annotation is written back into the original file.
+- 🎨 The same background color as your work page. Click "Screen color picker", then click your work page — the mini window instantly matches its color. You can also adjust opacity and size, pin it on top, and hide the toolbar.
+- 📚 Pick up where you left off. Reopen the same PDF and your earlier translations are still there, so your precious translation quota doesn't go to waste.
 ## 四步开读
 
 1. 在 Windows 10 或 11 上下载并双击 exe。项目包含一个示例，可以线性体验。
