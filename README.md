@@ -2,7 +2,7 @@
 
 手头有篇论文想看，但是领导一直在你的身后晃悠？打开SPR，把界面设置成你工作页面的颜色，调低透明度，美美阅读论文，不再烦恼于导师的催促。
 
-**[下载 Windows 版 EXE](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
+**[下载 Windows 版 exe](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
 
 
 https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
