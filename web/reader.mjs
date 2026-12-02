@@ -1,11 +1,14 @@
 import { getDocument, GlobalWorkerOptions, PermissionFlag } from "./pdfjs/pdf.mjs";
-import { layoutPage } from "./layout.mjs";
+import { layoutPage, layoutMineruPage, separatesPart } from "./layout.mjs";
+import { hasInlineMarkup, inlineMarkup, markerTitle, typesetFormula } from "./inline-math.mjs";
 import { translateSelection } from "./translation.mjs";
 import { initializeTranslationService } from "./translation-service.mjs";
 import { initializeAppearance } from "./appearance.mjs";
+import { initializeMineru } from "./mineru.mjs";
 import { englishBlock, initializePaperTranslation } from "./paper-translation.mjs";
 import { appendReadingText, createPdfHighlight, isHighlight, prepareTextLayer, readingHighlights,
   selectedPageBoxes } from "./highlights.mjs";
+import { capturePosition, positionAtEnd, readPosition, restorePosition, writePosition } from "./reading-position.mjs";
 
 const asset = path => new URL(path, import.meta.url).href;
 GlobalWorkerOptions.workerSrc = asset("./pdfjs/pdf.worker.mjs");
@@ -36,14 +39,18 @@ let rendering = 0;
 let pageNumber = 1;
 let mode = "reading";
 let pageCache = new Map();
+let mineruPages;
 let originalSizer;
 let snapshot = "";
 let translationRequest;
 let pinned = false;
 let displayedPage;
 let openedFile;
+let readingVersion;
+let positionFrame = 0;
 let selectedRange;
 let savingHighlight = false;
+let highlightCompletion;
 let statusTimer;
 
 function element(tag, text, className) {
@@ -89,12 +96,23 @@ async function digest(bytes) {
     byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function openPdf(file, handle = null) {
+function rememberPosition() {
+  if (!readingVersion || displayedPage?.page.pageNumber !== pageNumber || ui.viewport.getAttribute("aria-busy") !== "false") return;
+  const position = capturePosition(ui.viewport, ui.paper, pageNumber, mode);
+  if (openedFile) position.layoutKey = openedFile.layoutKey;
+  writePosition(readingVersion, position);
+}
+
+async function openPdf(file, handle = null, fileId = null) {
   if (savingHighlight) return;
+  rememberPosition();
   const active = ++opening;
   rendering++;
   displayedPage = null;
   openedFile = null;
+  readingVersion = null;
+  mineruPages = null;
+  mineru.reset();
   void paperTranslation.setDocument(null);
   showStatus("");
   closeTranslation();
@@ -117,7 +135,7 @@ async function openPdf(file, handle = null) {
     const bytes = new Uint8Array(file ? await file.arrayBuffer() :
       await (await fetch(asset("./sample.pdf"))).arrayBuffer());
     const version = await digest(bytes);
-    const source = handle ? { handle, digest: version, size: bytes.length, password: "" } : null;
+    const source = handle ? { handle, fileId, digest: version, size: bytes.length, password: "" } : null;
     if (active !== opening) return;
     const task = startPdf({ data: bytes });
     loadingTask = task;
@@ -132,10 +150,21 @@ async function openPdf(file, handle = null) {
     const document = await task.promise;
     if (active !== opening) return;
     pdf = document;
-    openedFile = source;
+    if (source) source.pages = document.numPages;
     await paperTranslation.setDocument(document, version);
     if (active !== opening) return;
-    await showPage();
+    readingVersion = file ? version : null;
+    const resume = readingVersion && readPosition(readingVersion, document.numPages);
+    if (source) source.layoutKey = /^[a-f0-9]{64}$/u.test(resume?.layoutKey) ? resume.layoutKey : version;
+    openedFile = source;
+    const savedLayout = await mineru.restore(source);
+    if (active !== opening) return;
+    mineruPages = savedLayout;
+    if (resume) {
+      pageNumber = resume.page;
+      mode = resume.mode;
+    }
+    await showPage({ resume });
   } catch (error) {
     if (active !== opening) return;
     console.warn(error);
@@ -159,15 +188,20 @@ function cacheEntry(number) {
   return entry;
 }
 
-function pageLayout(entry, page, geometry, text) {
-  return entry.layout ??= page.getOperatorList().then(operators => layoutPage(text, operators, geometry, page.pageNumber));
+function pageLayout(entry, page, geometry, text, pages = mineruPages) {
+  if (!entry.layout) {
+    const result = pages?.get(page.pageNumber);
+    entry.layout = (result && layoutMineruPage(text, geometry, page.pageNumber, result)) ||
+      page.getOperatorList().then(operators => layoutPage(text, operators, geometry, page.pageNumber));
+  }
+  return entry.layout;
 }
 
 async function translationLayout(document, number) {
   const entry = (document === pdf && pageCache.get(number)) || { page: document.getPage(number) };
   const page = await entry.page;
   entry.text ??= page.getTextContent();
-  return pageLayout(entry, page, page.getViewport({ scale: 1 }), await entry.text);
+  return pageLayout(entry, page, page.getViewport({ scale: 1 }), await entry.text, document === pdf ? mineruPages : null);
 }
 
 async function pageCanvas(entry, page, geometry) {
@@ -206,12 +240,58 @@ function showFigure(canvas, geometry, block) {
   ui.figureDialog.showModal();
 }
 
-function readingContent(blocks, canvas, geometry, highlights, bindings) {
+function appendFormula(node, latex, onMissing, title = "公式排版失败，查看原 PDF") {
+  const formula = element("span", "", "inline-formula");
+  if (typesetFormula(latex, formula)) {
+    node.append(formula);
+    return;
+  }
+  appendMissing(node, onMissing, title);
+}
+
+function appendMissing(node, onMissing, title = "未能确认原文字符，查看原 PDF") {
+  const button = element("button", "…", "original-symbol");
+  button.type = "button";
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.addEventListener("click", onMissing);
+  node.append(button);
+}
+
+function appendMarkup(node, value, onMissing) {
+  for (const part of inlineMarkup(value)) {
+    if (part.latex !== undefined) appendFormula(node, part.latex, onMissing);
+    else if (part.script) {
+      const script = element(part.script);
+      appendMarkup(script, part.text, onMissing);
+      node.append(script);
+    } else if (part.markup) appendMissing(node, onMissing, markerTitle(part.markup));
+    else node.append(part.text);
+  }
+}
+
+function readingContent(blocks, canvas, geometry, highlights, bindings, showSource) {
+  function appendText(node, block) {
+    if (block.unmapped) node.dataset.unmappedText = "";
+    if (!block.inline) {
+      appendReadingText(node, block, highlights);
+      return;
+    }
+    for (const [index, part] of block.inline.entries()) {
+      if (index && separatesPart(part)) node.append(" ");
+      const onMissing = () => showSource(part.box);
+      if (part.formula) appendFormula(node, part.latex, onMissing, markerTitle(part.text));
+      else appendMarkup(node, part.text, onMissing);
+    }
+  }
+
   function bind(block, node) {
     const text = englishBlock(block);
     if (text) {
       node.lang = "en";
-      bindings.push({ text, node });
+      const source = block.kind === "figure" ? block.captionSource : block;
+      bindings.push({ text, node, formatMath: hasInlineMarkup(block),
+        showSource: () => showSource(source?.inline?.find(part => part.box)?.box) });
     }
   }
   const fragment = document.createDocumentFragment();
@@ -220,14 +300,15 @@ function readingContent(blocks, canvas, geometry, highlights, bindings) {
       const figure = element("figure");
       const button = element("button", "", "figure-button");
       button.type = "button";
-      button.setAttribute("aria-label", block.caption ? "放大图片，" + block.caption : "放大图片");
+      const zoom = "放大" + (block.visualLabel || "图片");
+      button.setAttribute("aria-label", block.caption ? zoom + "，" + block.caption : zoom);
       button.append(cropCanvas(canvas, geometry, block));
       button.addEventListener("click", () => showFigure(canvas, geometry, block));
       figure.append(button);
       if (block.captionSource) {
         const caption = element("figcaption");
         const captionText = element("span");
-        appendReadingText(captionText, block.captionSource, highlights);
+        appendText(captionText, block.captionSource);
         caption.append(captionText);
         figure.append(caption);
         bind(block, captionText);
@@ -236,7 +317,7 @@ function readingContent(blocks, canvas, geometry, highlights, bindings) {
     } else {
       const tag = block.kind === "title" ? "h1" : block.kind === "heading" ? "h2" : "p";
       const text = element(tag, "", block.kind === "small" || block.kind === "caption" ? "small-print" : "");
-      appendReadingText(text, block, highlights);
+      appendText(text, block);
       fragment.append(text);
       bind(block, text);
     }
@@ -248,7 +329,7 @@ function paintTranslatedBlock(binding, language) {
   const showTranslation = binding.value && language !== "source";
   binding.node.hidden = Boolean(showTranslation && language === "zh");
   if (showTranslation && !binding.translation) {
-    const translation = element(binding.node.localName, binding.value,
+    const translation = element(binding.node.localName, "",
       (binding.node.className + " paper-translation").trim());
     translation.lang = "zh-CN";
     binding.node.after(translation);
@@ -256,9 +337,21 @@ function paintTranslatedBlock(binding, language) {
   }
   if (binding.translation) {
     binding.translation.hidden = !showTranslation;
-    if (showTranslation && binding.translation.textContent !== binding.value)
-      binding.translation.textContent = binding.value;
+    if (showTranslation && binding.renderedValue !== binding.value) {
+      if (binding.formatMath) {
+        binding.translation.replaceChildren();
+        appendMarkup(binding.translation, binding.value, binding.showSource);
+      } else binding.translation.textContent = binding.value;
+      binding.renderedValue = binding.value;
+    }
   }
+}
+
+function applyReadingTranslation(state, binding, value) {
+  const keepEnd = state.keepEnd && ui.viewport.scrollHeight - ui.viewport.clientHeight - ui.viewport.scrollTop <= 1;
+  binding.value = value;
+  paintTranslatedBlock(binding, paperTranslation.mode);
+  if (keepEnd) ui.viewport.scrollTop = ui.viewport.scrollHeight;
 }
 
 function refreshReadingLanguage() {
@@ -272,8 +365,7 @@ function refreshReadingLanguage() {
     binding.checkingCache = true;
     void paperTranslation.cached(binding.text).then(value => {
       if (!value || displayedPage !== state || binding.value) return;
-      binding.value = value;
-      paintTranslatedBlock(binding, paperTranslation.mode);
+      applyReadingTranslation(state, binding, value);
     }).finally(() => { binding.checkingCache = false; });
   }
 }
@@ -293,8 +385,7 @@ const paperTranslation = initializePaperTranslation({
     if (!state || state.frame || state.page.pageNumber !== number) return;
     for (const binding of state.bindings) {
       if (binding.text !== text) continue;
-      binding.value = translated;
-      paintTranslatedBlock(binding, paperTranslation.mode);
+      applyReadingTranslation(state, binding, translated);
     }
   },
   onCacheCleared() {
@@ -302,6 +393,7 @@ const paperTranslation = initializePaperTranslation({
       binding.value = null;
       binding.translation?.remove();
       binding.translation = null;
+      binding.renderedValue = null;
     }
     refreshReadingLanguage();
   },
@@ -326,7 +418,7 @@ async function showOriginal(entry, page, geometry, text, scan, active) {
   return frame;
 }
 
-async function showPage({ keepPosition = false } = {}) {
+async function showPage({ keepPosition = false, atEnd = false, resume = null } = {}) {
   if (!pdf) return;
   const active = ++rendering;
   const previousPage = keepPosition ? displayedPage : null;
@@ -349,7 +441,7 @@ async function showPage({ keepPosition = false } = {}) {
     entry.text ??= page.getTextContent();
     const text = await entry.text;
     if (active !== rendering) return;
-    const state = { page, geometry, text, bindings: [] };
+    const state = { page, geometry, text, bindings: [], keepEnd: atEnd || positionAtEnd(resume) || previousPage?.keepEnd };
     let layout;
     if (selectionMode === "reading") layout = await pageLayout(entry, page, geometry, text);
     if (active !== rendering) return;
@@ -364,7 +456,23 @@ async function showPage({ keepPosition = false } = {}) {
         hasFigures ? pageCanvas(entry, page, geometry) : null, entry.highlights
       ]);
       if (active !== rendering) return;
-      content = readingContent(layout.blocks, canvas, geometry, highlights, state.bindings);
+      content = readingContent(layout.blocks, canvas, geometry, highlights, state.bindings, async box => {
+        if (active !== rendering) return;
+        if (!box) {
+          ui.original.click();
+          return;
+        }
+        try {
+          const original = await pageCanvas(entry, page, geometry);
+          if (active === rendering) showFigure(original, geometry, box);
+        } catch { showStatus("暂时无法显示原 PDF 片段，可切到「原页」查看。"); }
+      });
+      if ((atEnd || resume) && paperTranslation.wantsCache) {
+        await Promise.all(state.bindings.map(async binding => {
+          binding.value = await paperTranslation.cached(binding.text);
+        }));
+        if (active !== rendering) return;
+      }
     }
 
     const scrollTop = previousPage ? ui.viewport.scrollTop : 0;
@@ -374,7 +482,7 @@ async function showPage({ keepPosition = false } = {}) {
         for (const { text, value } of previousPage.bindings) {
           if (value) translations.set(text, value);
         }
-        for (const binding of state.bindings) binding.value = translations.get(binding.text);
+        for (const binding of state.bindings) binding.value ??= translations.get(binding.text);
       }
       ui.paper.classList.remove("original");
       ui.paper.replaceChildren(content);
@@ -384,7 +492,11 @@ async function showPage({ keepPosition = false } = {}) {
     if (active === rendering) {
       displayedPage = state;
       refreshReadingLanguage();
-      ui.viewport.scrollTop = scrollTop;
+      if (resume) {
+        restorePosition(ui.viewport, ui.paper, resume);
+        await document.fonts.ready;
+        if (active === rendering) restorePosition(ui.viewport, ui.paper, resume);
+      } else ui.viewport.scrollTop = atEnd ? ui.viewport.scrollHeight : scrollTop;
     }
   } catch (error) {
     if (active !== rendering) return;
@@ -392,16 +504,20 @@ async function showPage({ keepPosition = false } = {}) {
     console.warn(error);
     showNotice(selectionMode === "reading" ? "这一页重排失败，可点「原页」查看。" : "这一页暂时无法显示，可尝试重新打开 PDF。");
   } finally {
-    if (active === rendering) ui.viewport.setAttribute("aria-busy", "false");
+    if (active === rendering) {
+      ui.viewport.setAttribute("aria-busy", "false");
+      rememberPosition();
+    }
   }
 }
 
-function goTo(number) {
+function goTo(number, atEnd = false) {
   if (!pdf) return;
   const value = Number.isInteger(number) ? Math.min(Math.max(number, 1), pdf.numPages) : pageNumber;
   if (value !== pageNumber) {
+    rememberPosition();
     pageNumber = value;
-    showPage();
+    showPage({ atEnd });
   } else {
     syncNavigation();
   }
@@ -409,7 +525,7 @@ function goTo(number) {
 
 function changePage(offset) {
   closeMenu();
-  goTo(pageNumber + offset);
+  goTo(pageNumber + offset, offset < 0);
   ui.viewport.focus({ preventScroll: true });
 }
 
@@ -466,7 +582,9 @@ function openMenu(x, y, selected) {
   selectedRange = snapshot && getSelection().rangeCount ? getSelection().getRangeAt(0).cloneRange() : null;
   const includesTranslation = selectedRange && displayedPage?.bindings.some(binding =>
     binding.translation && !binding.translation.hidden && selectedRange.intersectsNode(binding.translation));
-  ui.highlight.hidden = !snapshot || !displayedPage || includesTranslation;
+  const includesUnmapped = selectedRange && [...ui.paper.querySelectorAll("[data-unmapped-text]")].some(node =>
+    !node.hidden && selectedRange.intersectsNode(node));
+  ui.highlight.hidden = !snapshot || !displayedPage || includesTranslation || includesUnmapped;
   ui.highlight.disabled = savingHighlight;
   ui.translate.hidden = !snapshot || includesTranslation;
   ui.copy.hidden = !snapshot;
@@ -511,6 +629,7 @@ async function saveHighlight() {
   const document = pdf;
   const key = "pdfjs_internal_editor_" + crypto.randomUUID();
   savingHighlight = true;
+  highlightCompletion = Promise.withResolvers();
   showStatus("正在把高光保存到 PDF…", 0);
   let nextTask;
   try {
@@ -532,6 +651,8 @@ async function saveHighlight() {
     if (annotations.filter(isHighlight).length <= existing)
       throw new SaveHighlightError("生成的 PDF 缺少这条高光，保存已取消。");
     await writePdf(source, bytes);
+    readingVersion = updatedDigest;
+    rememberPosition();
 
     const previous = loadingTask;
     loadingTask = nextTask;
@@ -552,6 +673,8 @@ async function saveHighlight() {
     document.annotationStorage.remove(key);
     nextTask?.destroy().catch(() => {});
     savingHighlight = false;
+    highlightCompletion.resolve();
+    highlightCompletion = null;
   }
 }
 
@@ -621,7 +744,7 @@ if (host) {
     try {
       const handle = event.additionalObjects?.[0];
       if (handle?.kind !== "file") throw new Error("Missing PDF file handle.");
-      await openPdf(await handle.getFile(), handle);
+      await openPdf(await handle.getFile(), handle, event.data.fileId);
     } catch (error) {
       console.warn(error);
       showStatus("无法打开选中的 PDF，请检查文件是否可读。");
@@ -629,6 +752,21 @@ if (host) {
   });
 }
 const openAppearance = initializeAppearance(host);
+const mineru = initializeMineru(host, {
+  currentFile: () => openedFile,
+  async applyLayout(file, pages) {
+    while (highlightCompletion) await highlightCompletion.promise;
+    if (!file || openedFile !== file) return false;
+    const resume = displayedPage && capturePosition(ui.viewport, ui.paper, pageNumber, mode);
+    mineruPages = pages;
+    pageCache = new Map();
+    paperTranslation.layoutChanged();
+    mode = "reading";
+    await showPage({ keepPosition: true, resume });
+    return openedFile === file;
+  },
+  notify: showStatus
+});
 
 document.addEventListener("dragover", event => {
   if (!event.dataTransfer.types.includes("Files")) return;
@@ -653,7 +791,15 @@ document.addEventListener("contextmenu", event => {
 document.addEventListener("pointerdown", event => {
   if (!ui.menu.contains(event.target)) closeMenu();
 });
-ui.viewport.addEventListener("scroll", closeMenu);
+ui.viewport.addEventListener("scroll", () => {
+  closeMenu();
+  if (!readingVersion || positionFrame) return;
+  positionFrame = requestAnimationFrame(() => {
+    positionFrame = 0;
+    rememberPosition();
+  });
+});
+window.addEventListener("pagehide", rememberPosition);
 ui.menuView.addEventListener("click", closeMenu);
 ui.translate.addEventListener("click", startTranslation);
 ui.highlight.addEventListener("click", saveHighlight);

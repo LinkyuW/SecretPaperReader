@@ -1,6 +1,8 @@
 const opacityKey = "paperWindowOpacity";
 const colorKey = "paperWindowBackground";
 const toolbarKey = "paperWindowShowToolbar";
+const stealthKey = "paperWindowStealth";
+const exitShortcutKey = "paperWindowExitShortcut";
 const defaultOpacity = 100;
 const minimumOpacity = 20;
 const validColor = /^#[\da-f]{6}$/iu;
@@ -11,6 +13,50 @@ function themeFor(color) {
     return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
   });
   return red * .2126 + green * .7152 + blue * .0722 >= .19 ? "light" : "dark";
+}
+
+function initializeStealthSettings(host) {
+  const section = document.getElementById("stealth-settings");
+  const stealth = document.getElementById("stealth-mode");
+  const modifiers = document.getElementById("exit-modifiers");
+  const key = document.getElementById("exit-key");
+  const apply = document.getElementById("apply-exit-shortcut");
+  const status = document.getElementById("exit-shortcut-status");
+  for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") key.add(new Option(letter, letter.charCodeAt(0)));
+  for (let number = 1; number <= 12; number++) key.add(new Option("F" + number, 111 + number));
+
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(exitShortcutKey)); } catch {}
+  modifiers.value = saved?.modifiers ?? 4;
+  key.value = saved?.key ?? 70;
+  if (!modifiers.value) modifiers.value = "4";
+  if (!key.value) key.value = "70";
+
+  function register() {
+    apply.disabled = true;
+    host.postMessage({ type: "exit-shortcut", modifiers: Number(modifiers.value), key: Number(key.value) });
+  }
+  host.addEventListener("message", ({ data }) => {
+    if (data?.type !== "exit-shortcut-result") return;
+    apply.disabled = false;
+    if (data.registered) {
+      modifiers.value = data.modifiers;
+      key.value = data.key;
+      localStorage.setItem(exitShortcutKey, JSON.stringify({ modifiers: data.modifiers, key: data.key }));
+    }
+    status.textContent = data.available ? "当前 " + modifiers.selectedOptions[0].text + "+" + key.selectedOptions[0].text :
+      data.registered ? "这个组合键不可用，已保留原快捷键。" : "这个组合键不可用，请换一个。";
+  });
+  function updateStealth() {
+    localStorage.setItem(stealthKey, String(stealth.checked));
+    host.postMessage({ type: "stealth", enabled: stealth.checked });
+  }
+  apply.addEventListener("click", register);
+  stealth.checked = localStorage.getItem(stealthKey) === "true";
+  stealth.addEventListener("change", updateStealth);
+  section.hidden = false;
+  updateStealth();
+  register();
 }
 
 export function initializeAppearance(host) {
@@ -124,6 +170,7 @@ export function initializeAppearance(host) {
   });
   apply();
   setToolbarVisible(localStorage.getItem(toolbarKey) !== "false");
+  initializeStealthSettings(host);
   open.hidden = false;
   return openDialog;
 }

@@ -20,6 +20,12 @@ if (!(Test-Path -LiteralPath (Join-Path $PdfRoot 'build\pdf.worker.mjs'))) {
     & tar.exe -xf (Join-Path $VendorRoot 'pdfjs.tgz') -C (Join-Path $VendorRoot 'pdfjs')
     if ($LASTEXITCODE -ne 0) { throw 'PDF.js unpacking failed.' }
 }
+$KatexRoot = Join-Path $VendorRoot 'katex\package'
+if (!(Test-Path -LiteralPath (Join-Path $KatexRoot 'dist\katex.mjs'))) {
+    New-Item -ItemType Directory -Path (Join-Path $VendorRoot 'katex') -Force | Out-Null
+    & tar.exe -xf (Join-Path $VendorRoot 'katex.tgz') -C (Join-Path $VendorRoot 'katex')
+    if ($LASTEXITCODE -ne 0) { throw 'KaTeX unpacking failed.' }
+}
 $WebViewRoot = Join-Path $VendorRoot 'webview2'
 if (!(Test-Path -LiteralPath (Join-Path $WebViewRoot 'lib\net462\Microsoft.Web.WebView2.WinForms.dll'))) {
     Expand-Archive -LiteralPath (Join-Path $VendorRoot 'webview2.zip') -DestinationPath $WebViewRoot -Force
@@ -32,8 +38,9 @@ $Package = Join-Path $BuildRoot 'package'
 $Web = Join-Path $Package 'web'
 $Pdf = Join-Path $Web 'pdfjs'
 $Fonts = Join-Path $Web 'fonts'
-New-Item -ItemType Directory -Path $Package, $Web, $Pdf, $Fonts -Force | Out-Null
-foreach ($name in @('index.html', 'style.css', 'reader.mjs', 'layout.mjs', 'translation.mjs', 'translation-service.mjs', 'paper-translation.mjs', 'paper-cache.mjs', 'appearance.mjs', 'highlights.mjs', 'sample.pdf')) {
+$Katex = Join-Path $Web 'katex'
+New-Item -ItemType Directory -Path $Package, $Web, $Pdf, $Fonts, $Katex, (Join-Path $Katex 'fonts') -Force | Out-Null
+foreach ($name in @('index.html', 'style.css', 'reader.mjs', 'layout.mjs', 'glyph-repair.mjs', 'inline-math.mjs', 'translation.mjs', 'translation-service.mjs', 'paper-translation.mjs', 'paper-cache.mjs', 'appearance.mjs', 'highlights.mjs', 'mineru.mjs', 'reading-position.mjs', 'sample.pdf')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "web\$name") -Destination $Web -Force
 }
 foreach ($name in @('pdf.mjs', 'pdf.worker.mjs')) {
@@ -42,6 +49,12 @@ foreach ($name in @('pdf.mjs', 'pdf.worker.mjs')) {
 foreach ($name in @('cmaps', 'iccs', 'standard_fonts', 'wasm', 'LICENSE')) {
     Copy-Item -LiteralPath (Join-Path $PdfRoot $name) -Destination $Pdf -Recurse -Force
 }
+foreach ($name in @('katex.mjs', 'katex.min.css')) {
+    Copy-Item -LiteralPath (Join-Path $KatexRoot "dist\$name") -Destination $Katex -Force
+}
+Get-ChildItem -LiteralPath (Join-Path $KatexRoot 'dist\fonts') -Filter '*.woff2' -File |
+    Copy-Item -Destination (Join-Path $Katex 'fonts') -Force
+Copy-Item -LiteralPath (Join-Path $KatexRoot 'LICENSE') -Destination $Katex -Force
 foreach ($name in @('crimson-text.woff2', 'crimson-text-semibold.woff2', 'crimson-text-license.txt',
     'source-sans.woff2', 'source-sans-semibold.woff2', 'source-sans-license.txt')) {
     Copy-Item -LiteralPath (Join-Path $VendorRoot $name) -Destination $Fonts -Force
@@ -101,12 +114,14 @@ $CompilerArgs = @(
     "/out:$OutputFile", "/resource:$PackageFile,reader-package.zip", "/win32icon:$IconPath",
     '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
     '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll',
-    '/reference:System.Net.Http.dll',
+    '/reference:System.Net.Http.dll', '/reference:System.Security.dll',
     "/reference:$References\Microsoft.Web.WebView2.Core.dll",
     "/reference:$References\Microsoft.Web.WebView2.WinForms.dll",
     (Join-Path $PSScriptRoot 'Program.cs'), (Join-Path $PSScriptRoot 'ReaderWindow.cs'),
     (Join-Path $PSScriptRoot 'ReaderChrome.cs'), (Join-Path $PSScriptRoot 'ScreenColorPicker.cs'),
-    (Join-Path $PSScriptRoot 'DesktopColor.cs'), (Join-Path $PSScriptRoot 'AzureTranslator.cs')
+    (Join-Path $PSScriptRoot 'DesktopColor.cs'), (Join-Path $PSScriptRoot 'AzureTranslator.cs'),
+    (Join-Path $PSScriptRoot 'MineruParser.cs'), (Join-Path $PSScriptRoot 'MineruCredentialStore.cs'),
+    (Join-Path $PSScriptRoot 'ReaderVisibility.cs')
 )
 if ($SmokeTest) { $CompilerArgs += '/define:SMOKE_TEST' }
 & $Compiler @CompilerArgs

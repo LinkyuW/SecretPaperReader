@@ -1,4 +1,7 @@
 import { OPS, Util } from "./pdfjs/pdf.mjs";
+import { formulaInBox, missingGlyphs, recoverGlyphs, stripScripts } from "./glyph-repair.mjs";
+import { invalidFormula, missingFormula, removeMathDelimiters, stripMissingMarkup, typesetFormula,
+  unresolvedGlyph } from "./inline-math.mjs";
 
 const identity = [1, 0, 0, 1, 0, 0];
 const captionPattern = /^(?:(?:fig(?:ure)?\.?|scheme|plate)\s*(?:[A-Z]?\d+|[IVXLCDM]+)(?=\b|[.：:])|图\s*[A-Z]?\d+)/iu;
@@ -121,7 +124,7 @@ function joinText(previous, current, separator) {
   };
 }
 
-function textLines(content, page) {
+function textLines(content, page, region) {
   const items = [];
   let itemIndex = 0;
   for (const item of content.items) {
@@ -133,6 +136,11 @@ function textLines(content, page) {
     if (size < 2 || Math.abs(b) > Math.abs(a) * .4) continue;
     const left = Math.floor(x * 10) / 10;
     const right = left + item.width * page.scale * page.userUnit;
+    if (region) {
+      const centerX = (left + right) / 2;
+      const centerY = y - size * .32;
+      if (centerX < region.left || centerX > region.right || centerY < region.top || centerY > region.bottom) continue;
+    }
     const bold = /bold|black|heavy|semibold/iu.test(item.fontName + " " +
       (content.styles[item.fontName]?.fontFamily ?? ""));
     items.push({ ...source, size, left, right, baseline: y, bold });
@@ -366,4 +374,237 @@ export function layoutPage(content, operators, page, pageNumber) {
   if (hasScan) graphics.rasters = graphics.rasters.filter(box => area(box) <= page.width * page.height * .72);
   const { figures, text } = collectFigures(lines, graphics, separator, page);
   return { blocks: paragraphs(readingOrder([...text, ...figures], separator), separator, pageNumber, text), hasText: true };
+}
+
+const mineruVisuals = new Map([["image", "图片"], ["chart", "图表"], ["table", "表格"]]);
+const undecodedText = /[\uFFFD\p{Co}]/u;
+const undecodedRuns = /[\uFFFD\p{Co}]+/gu;
+const continuationKey = text => stripMissingMarkup(stripScripts(text)).normalize("NFKC")
+  .toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+export const separatesPart = part => part.join !== false && !/^[,.!?;:，。！？；：)]/u.test(part.text);
+const partText = parts => parts.map((part, index) => (index && separatesPart(part) ? " " : "") + part.text).join("");
+const safeText = text => {
+  for (const match of missingGlyphs(text).reverse()) {
+    const base = match.groups.base ?? "";
+    text = text.slice(0, match.index) + base + unresolvedGlyph + text.slice(match.index + match[0].length);
+  }
+  return text;
+};
+
+function containsProse(latex) {
+  const outsideText = latex.replace(/\\(?:text(?:rm|sf|tt)?|mbox)\s*\{[^{}]*\}/gu, "").replace(/\\[a-z]+/giu, "");
+  return /\b[a-z]{3,}(?:\s+[a-z]{3,}){2}\b/iu.test(outsideText);
+}
+
+function missingGlyph(part) {
+  return !part.formula && undecodedText.test(part.text);
+}
+
+function restoresGlyphs(nativeText, parts) {
+  const compact = text => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\p{Sm}\p{Co}\uFFFD]/gu, "");
+  const original = compact(nativeText);
+  const recognized = compact(stripScripts(partText(parts.filter(part => !part.formula || !part.box))));
+  if (original.length < recognized.length * .8) return false;
+
+  // Seeing the text on both sides is insufficient if PDF.js silently omitted the symbol between them.
+  const pieces = recognized.split(undecodedRuns);
+  const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return pieces.slice(1).every((next, index) => {
+    const before = escape(pieces[index].slice(-8));
+    const after = escape(next.slice(0, 8));
+    return Boolean(before && after && new RegExp(before + "(?!" + after + ").{1,12}" + after, "u").test(original));
+  });
+}
+
+export function layoutMineruPage(content, page, pageNumber, result) {
+  const [width, height] = result.page_size;
+  const scaleX = page.width / width;
+  const scaleY = page.height / height;
+  if (Math.abs(scaleX / scaleY - 1) > .07) return null;
+  const usedTextItems = new Set();
+  let previousParagraph;
+
+  function pdfBox(bbox) {
+    if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)) return null;
+    const [left, top, right, bottom] = bbox;
+    const box = clip({ left: left * scaleX, top: top * scaleY, right: right * scaleX, bottom: bottom * scaleY }, page);
+    return box.right > box.left && box.bottom > box.top ? box : null;
+  }
+
+  function textSource(block, isParagraph = false, nextTextBlock) {
+    const region = pdfBox(block.bbox);
+    const rows = [];
+    for (const line of Array.isArray(block.lines) ? block.lines : []) {
+      const parts = [];
+      for (const span of Array.isArray(line?.spans) ? line.spans : []) {
+        const text = typeof span?.content === "string" ? span.content.trim() : "";
+        const box = pdfBox(span?.bbox);
+        if (span?.type === "inline_equation" && !containsProse(text)) {
+          parts.push(formulaPart(text, box));
+        } else if (text && (span.type === "inline_equation" || span.type === "text")) {
+          parts.push({ text, box });
+        }
+      }
+      if (!parts.length) continue;
+      const boxes = parts.map(part => part.box);
+      const area = pdfBox(line.bbox) || (boxes.every(Boolean) ? boxes.reduce(union) : null);
+      rows.push({ area, parts: parts.map(part => ({ ...part, box: part.box ?? area })) });
+    }
+    const parts = rows.flatMap(row => row.parts);
+    const text = partText(parts);
+    const hasInline = parts.some(part => part.formula) || /<s(?:ub|up)>/iu.test(text);
+    const needsRepair = parts.some(missingGlyph);
+    const lines = region && (!hasInline || needsRepair) ? linesInRegion(region) : [];
+    const native = joinRegionLines(lines);
+    if (!needsRepair) {
+      if (native?.text && !undecodedText.test(native.text))
+        return isParagraph ? newParagraphText(lines, region) : native;
+      if (native?.text && !text) return recognizedText([{ text: native.text, box: region }], true, region);
+      if (!text) return null;
+      return recognizedText(parts, hasInline, region);
+    }
+
+    // Use each row first to disambiguate repeated phrases, then look across line breaks.
+    const byRow = rows.flatMap(row => {
+      if (!row.parts.some(missingGlyph)) return row.parts;
+      const source = row.area && textInRegion(row.area);
+      const repaired = recoverGlyphs(row.parts, source, content, page);
+      if (!repaired.some(part => part.recovered) && source?.text &&
+          !undecodedText.test(source.text) && restoresGlyphs(source.text, row.parts)) return [{ text: source.text }];
+      return repaired;
+    });
+    const repaired = recoverGlyphs(byRow, native, content, page);
+    if (!repaired.some(part => part.recovered) && native?.text && !undecodedText.test(native.text) &&
+        restoresGlyphs(native.text, parts)) return isParagraph ? newParagraphText(lines, region) : native;
+    if (isParagraph && repaired.some(missingGlyph)) {
+      // A merged paragraph can keep the left-column box while its continuation starts in the right column.
+      const next = nextTextBlock?.();
+      const left = paragraphRegion(block);
+      const right = pdfBox(next?.bbox);
+      if (nextColumn(left, right)) {
+        const first = textInRegion(left);
+        const continuation = textInRegion(right);
+        if (first?.text && continuation?.text) {
+          return recognizedText(recoverGlyphs(repaired, appendLine(first, continuation), content, page), true, region);
+        }
+      }
+    }
+    return recognizedText(repaired, true, region);
+  }
+
+  function formulaPart(text, box) {
+    const input = removeMathDelimiters(text);
+    const hasSource = Boolean(input && !undecodedText.test(input));
+    if (hasSource && typesetFormula(input)) return { formula: true, box, latex: input, text: "$" + input + "$" };
+    const native = formulaInBox(content, page, box);
+    if (typesetFormula(native)) return { formula: true, box, latex: native, text: "$" + native + "$" };
+    return { formula: true, box, text: hasSource ? invalidFormula : missingFormula };
+  }
+
+  function linesInRegion(region) {
+    return joinRows(textLines(content, page, clip(region, page, 1.5)), null);
+  }
+
+  function joinRegionLines(lines) {
+    return lines.reduce((prior, line) => prior ? appendLine(prior, line) : line, null);
+  }
+
+  function textInRegion(region) {
+    return joinRegionLines(linesInRegion(region));
+  }
+
+  function paragraphRegion(block) {
+    const region = pdfBox(block.bbox);
+    const middle = page.width / 2;
+    if (!region || region.right <= middle + 7) return region;
+    const firstLine = pdfBox(block.lines?.[0]?.bbox);
+    if (firstLine && firstLine.right <= middle + 7) return { ...region, right: Math.max(middle, firstLine.right) };
+    return region;
+  }
+
+  function nextColumn(left, right) {
+    const middle = page.width / 2;
+    return left && right && left.right < right.left && left.right <= middle + 7 && right.left >= middle - 7;
+  }
+
+  function crossColumnPrefix(lines, region) {
+    const previous = previousParagraph;
+    if (!previous?.unmapped || !lines.length || !nextColumn(previous.region, region)) return 0;
+    const displayed = continuationKey(previous.text);
+    const original = continuationKey(textInRegion(previous.region)?.text ?? "");
+    let prefix = "";
+    let consumed = 0;
+    for (const [index, line] of lines.entries()) {
+      prefix += continuationKey(line.text);
+      if (prefix.length > displayed.length - 24) break;
+      if (prefix.length < 32 || !displayed.endsWith(prefix) || original.includes(prefix)) continue;
+      // Confirm that the words immediately before the merged continuation came from the left column.
+      const end = displayed.length - prefix.length;
+      if (original.slice(-96).includes(displayed.slice(end - 24, end))) consumed = index + 1;
+    }
+    return consumed;
+  }
+
+  function newParagraphText(lines, region) {
+    const unseen = lines.filter(line => line.sources.some(source => !usedTextItems.has(source.item)));
+    return joinRegionLines(unseen.slice(crossColumnPrefix(unseen, region)));
+  }
+
+  function recognizedText(parts, inline, region) {
+    const text = { text: safeText(partText(parts)), sources: [], unmapped: true };
+    if (inline) text.inline = parts.map(part => ({ ...part, box: part.box ?? region, text: safeText(part.text) }));
+    return text;
+  }
+
+  const blocks = [];
+  let titleSeen = false;
+  function addBlock(block, nextTextBlock) {
+    if (!block) return;
+    const type = block.type;
+    const children = Array.isArray(block.blocks) ? block.blocks : [];
+    if (type === "interline_equation" || type === "equation") {
+      const box = pdfBox(block.bbox);
+      if (box) blocks.push({ ...clip(box, page, 1.5), kind: "figure", visualLabel: "公式" });
+      return;
+    }
+    if (mineruVisuals.has(type)) {
+      const bodies = children.filter(child => child?.type === type + "_body");
+      const boxes = bodies.map(body => pdfBox(body.bbox)).filter(Boolean);
+      const body = boxes.length ? boxes.reduce(union) : pdfBox(block.bbox);
+      if (!body) return;
+      const captions = children.filter(child => child?.type === type + "_caption" || child?.type === type + "_footnote");
+      const captionSource = boxes.length ? captions.map(caption => textSource(caption)).filter(Boolean).reduce((prior, next) => {
+        if (!prior) return next;
+        const combined = { ...appendLine(prior, next), unmapped: prior.unmapped || next.unmapped };
+        if (prior.inline || next.inline)
+          combined.inline = [...(prior.inline ?? [{ text: prior.text }]), ...(next.inline ?? [{ text: next.text }])];
+        return combined;
+      }, null) : null;
+      blocks.push({ ...body, kind: "figure", visualLabel: mineruVisuals.get(type),
+        caption: captionSource?.text ?? "", captionSource });
+      return;
+    }
+    if (children.length) {
+      addBlocks(children);
+      return;
+    }
+    const kind = type === "title" ? (pageNumber === 1 && !titleSeen ? "title" : "heading") :
+      type === "page_footnote" ? "small" : "paragraph";
+    const source = textSource(block, kind === "paragraph", nextTextBlock);
+    if (!source) return;
+    if (type === "title") titleSeen = true;
+    blocks.push({ ...source, kind });
+    if (kind === "paragraph") {
+      previousParagraph = { region: paragraphRegion(block), text: source.text, unmapped: source.unmapped };
+      for (const item of source.sources) usedTextItems.add(item.item);
+    } else previousParagraph = null;
+  }
+
+  function addBlocks(items) {
+    for (const [index, block] of items.entries()) {
+      addBlock(block, () => items.slice(index + 1).find(candidate => candidate?.type === "text"));
+    }
+  }
+  addBlocks(result.para_blocks);
+  return blocks.length ? { blocks, hasText: true } : null;
 }

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://api.mymemory.translated.net; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>论文小窗</title>
+  <link rel="stylesheet" href="katex/katex.min.css">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="reader.mjs"></script>
 </head>
@@ -23,7 +24,7 @@
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m11 2.8 6.2 6.2-2.5.7-2.6 2.7-.4 2.3-6.4-6.4 2.3-.4 2.7-2.6.7-2.5ZM3.3 16.7l5.2-5.2"/></svg>
       <span>置顶</span>
     </button>
-    <button class="appearance-button" id="appearance-button" type="button" aria-label="外观设置" title="外观设置" aria-haspopup="dialog" hidden>
+    <button class="appearance-button" id="appearance-button" type="button" aria-label="设置" title="设置" aria-haspopup="dialog" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4l.6 2.4 1.8 1 2.4-.7 2 3.4-1.8 1.7v2.4l1.8 1.7-2 3.4-2.4-.7-1.8 1L14 21h-4l-.6-2.4-1.8-1-2.4.7-2-3.4L5 13.2v-2.4L3.2 9.1l2-3.4 2.4.7 1.8-1L10 3Z"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
   </header>
@@ -46,7 +47,7 @@
       <button id="context-toolbar" role="menuitemcheckbox" aria-checked="true" type="button">
         <span class="menu-check" aria-hidden="true">✓</span>显示工具栏
       </button>
-      <button id="context-appearance" role="menuitem" type="button">外观设置</button>
+      <button id="context-appearance" role="menuitem" type="button" aria-haspopup="dialog">设置</button>
     </div>
   </div>
   <div id="reader-status" class="reader-status" role="status" hidden></div>
@@ -137,8 +138,8 @@
   </dialog>
   <dialog id="appearance" aria-labelledby="appearance-title">
     <header>
-      <strong id="appearance-title">外观</strong>
-      <button id="close-appearance" class="close" type="button" aria-label="关闭外观设置">×</button>
+      <strong id="appearance-title">设置</strong>
+      <button id="close-appearance" class="close" type="button" aria-label="关闭设置">×</button>
     </header>
     <label class="opacity-label" for="window-opacity">
       <span>窗口不透明度</span>
@@ -161,6 +162,45 @@
     </div>
     <label class="toolbar-option"><input id="show-toolbar" type="checkbox" checked>显示工具栏</label>
     <p id="appearance-status" role="status"></p>
+    <details id="mineru-settings" class="paper-provider-options" hidden>
+      <summary>PDF 解析（MinerU 精准）</summary>
+      <form id="mineru-form">
+        <label for="mineru-token">MinerU API</label>
+        <input id="mineru-token" type="password" autocomplete="off" spellcheck="false" maxlength="4096">
+        <div class="cache-actions">
+          <button id="mineru-save-token" type="button">保存 Token</button>
+          <button id="mineru-clear-token" type="button">清除 Token</button>
+        </div>
+        <small>最多 200 MB、200 页。可用本机 PDF.js 的文字修复能定位的乱码段落。</small>
+        <small>点「解析当前 PDF」会把文件上传到 MinerU。</small>
+        <div class="cache-actions">
+          <button id="mineru-start" type="submit">解析当前 PDF</button>
+          <button id="mineru-stop" type="button" hidden>停止等待</button>
+          <button id="mineru-local" type="button" hidden>切回本机解析</button>
+        </div>
+        <p id="mineru-status" role="status"></p>
+      </form>
+    </details>
+    <details id="stealth-settings" class="paper-provider-options" hidden>
+      <summary>隐身与快捷键</summary>
+      <label class="stealth-option"><input id="stealth-mode" type="checkbox">开启隐身模式</label>
+      <small>鼠标移出窗口时隐藏，移回原位置时显示。</small>
+      <label id="exit-shortcut-label" for="exit-modifiers">立即退出（全局）</label>
+      <div class="exit-controls" role="group" aria-labelledby="exit-shortcut-label">
+        <select id="exit-modifiers" aria-label="退出快捷键修饰键">
+          <option value="4">Shift</option>
+          <option value="2">Ctrl</option>
+          <option value="1">Alt</option>
+          <option value="6">Ctrl+Shift</option>
+          <option value="3">Ctrl+Alt</option>
+          <option value="5">Alt+Shift</option>
+          <option value="7">Ctrl+Alt+Shift</option>
+        </select>
+        <select id="exit-key" aria-label="退出快捷键按键"></select>
+        <button id="apply-exit-shortcut" type="button">应用</button>
+      </div>
+      <p id="exit-shortcut-status" role="status"></p>
+    </details>
   </dialog>
 </body>
 </html>

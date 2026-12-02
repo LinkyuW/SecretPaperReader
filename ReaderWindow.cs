@@ -20,6 +20,11 @@ internal sealed partial class ReaderWindow : Form
     private bool pickingColor;
     private bool choosingPdf;
     private readonly Dictionary<Guid, CancellationTokenSource> azureRequests = new Dictionary<Guid, CancellationTokenSource>();
+    private readonly Dictionary<Guid, CancellationTokenSource> mineruRequests = new Dictionary<Guid, CancellationTokenSource>();
+    private readonly MineruParser mineru = new MineruParser();
+    private readonly MineruCredentialStore mineruCredentials;
+    private string pdfFileId;
+    private string pdfFilePath;
 #if SMOKE_TEST
     private readonly AzureTranslator azure = new AzureTranslator(new AzureFixtureHandler());
 #else
@@ -30,6 +35,7 @@ internal sealed partial class ReaderWindow : Form
     {
         profileFolder = Path.Combine(root, "web");
         appFolder = Path.Combine(package, "web");
+        mineruCredentials = new MineruCredentialStore(root);
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "论文小窗";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -40,6 +46,7 @@ internal sealed partial class ReaderWindow : Form
         browser.Dock = DockStyle.Fill;
         Controls.Add(browser);
         InitializeChrome();
+        stealthTimer.Tick += (sender, e) => UpdateStealthVisibility();
         Shown += async (sender, e) => await StartWebView();
     }
 
@@ -75,7 +82,8 @@ internal sealed partial class ReaderWindow : Form
 #if SMOKE_TEST
             core.NavigationCompleted += async (sender, args) =>
             {
-                File.AppendAllText("smoke-progress.txt", "Navigation completed: " + args.IsSuccess + "\n");
+                File.AppendAllText("smoke-progress.txt", "Navigation completed: " + args.IsSuccess +
+                    ", WebView2 status: " + args.WebErrorStatus + "\n");
                 for (int i = 0; i < 45 && !IsDisposed; i++)
                 {
                     string content = await core.ExecuteScriptAsync(
@@ -133,7 +141,7 @@ internal sealed partial class ReaderWindow : Form
                 break;
             case "appearance":
                 if (message.TryGetValue("opacity", out value) && value is int)
-                    Opacity = Math.Max(20, Math.Min(100, (int)value)) / 100.0;
+                    SetVisibleOpacity(Math.Max(20, Math.Min(100, (int)value)) / 100.0);
                 if (message.TryGetValue("color", out value))
                 {
                     string hex = value as string;
@@ -144,6 +152,12 @@ internal sealed partial class ReaderWindow : Form
                         ? Color.FromArgb(255, Color.FromArgb(rgb)) : DefaultWindowColor;
                     SetWindowColor(color);
                 }
+                break;
+            case "stealth":
+                if (message.TryGetValue("enabled", out value) && value is bool) SetStealthMode((bool)value);
+                break;
+            case "exit-shortcut":
+                UpdateExitShortcut(message);
                 break;
             case "pick-color":
                 if (!pickingColor) await PickScreenColor();
@@ -159,6 +173,16 @@ internal sealed partial class ReaderWindow : Form
                 CancellationTokenSource cancellation;
                 if (message.TryGetValue("id", out value) && Guid.TryParse(value as string, out request) &&
                     azureRequests.TryGetValue(request, out cancellation))
+                    cancellation.Cancel();
+                break;
+            case "mineru-parse":
+                await ParseWithMineru(message);
+                break;
+            case "mineru-token":
+                ManageMineruToken(message);
+                break;
+            case "mineru-cancel":
+                if (Guid.TryParse(MessageText(message, "id"), out request) && mineruRequests.TryGetValue(request, out cancellation))
                     cancellation.Cancel();
                 break;
             case "dropped-pdf":
@@ -208,9 +232,107 @@ internal sealed partial class ReaderWindow : Form
         }
     }
 
+    private void ManageMineruToken(Dictionary<string, object> message)
+    {
+        string id = MessageText(message, "id");
+        Guid request;
+        if (!Guid.TryParse(id, out request)) return;
+        string action = MessageText(message, "action");
+        string error = null;
+        bool configured = false;
+        try
+        {
+            switch (action)
+            {
+                case "status":
+                    configured = mineruCredentials.Read() != null;
+                    break;
+                case "save":
+                    mineruCredentials.Save(MessageText(message, "token"));
+                    configured = true;
+                    break;
+                case "clear":
+                    mineruCredentials.Clear();
+                    break;
+                default: return;
+            }
+        }
+        catch (MineruException problem) { error = problem.Message; }
+        catch (Exception)
+        {
+            error = action == "status" ? "无法读取已保存的 MinerU Token，请重新输入。" :
+                action == "save" ? "无法在此 Windows 用户下加密保存 Token。" : "无法删除已保存的 Token，请重试。";
+        }
+        PostMineruMessage(new { type = "mineru-token-result", id, configured, stored = mineruCredentials.Exists, error });
+    }
+
+    private async Task ParseWithMineru(Dictionary<string, object> message)
+    {
+        string id = MessageText(message, "id");
+        Guid request;
+        if (!Guid.TryParse(id, out request) || mineruRequests.ContainsKey(request)) return;
+        string fileId = MessageText(message, "fileId");
+        if (fileId == null || fileId != pdfFileId)
+        {
+            PostMineruMessage(new { type = "mineru-result", id, error = "请重新打开当前 PDF 后再解析。" });
+            return;
+        }
+        string token = null;
+        try { token = mineruCredentials.Read(); }
+        catch (Exception) { }
+        if (token == null)
+        {
+            PostMineruMessage(new { type = "mineru-result", id, tokenUnavailable = true,
+                stored = mineruCredentials.Exists, error = "请先在设置中保存有效的 MinerU Token。" });
+            return;
+        }
+
+        using (var cancellation = new CancellationTokenSource())
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
+        {
+            mineruRequests.Add(request, cancellation);
+            timeout.CancelAfter(TimeSpan.FromMinutes(15));
+            string layout = null, error = null;
+            var progress = new Progress<string>(status => {
+                if (mineruRequests.ContainsKey(request) && !cancellation.IsCancellationRequested)
+                    PostMineruMessage(new { type = "mineru-progress", id, status });
+            });
+            try
+            {
+                layout = await mineru.Parse(pdfFilePath, MessageText(message, "digest"), token,
+                    progress, timeout.Token);
+            }
+            catch (MineruException problem) { error = problem.Message; }
+            catch (OperationCanceledException) { error = "等待 MinerU 解析超时，请稍后重试。"; }
+            catch (HttpRequestException) { error = "无法连接 MinerU，请检查网络后重试。"; }
+            catch (InvalidDataException) { error = "MinerU 返回的解析压缩包无法读取。"; }
+            catch (IOException) { error = "无法读取本地 PDF 或 MinerU 解析结果。"; }
+            catch (Exception) { error = "MinerU 暂时无法解析这份 PDF。"; }
+            finally { mineruRequests.Remove(request); }
+
+            if (!cancellation.IsCancellationRequested &&
+                !PostMineruMessage(new { type = "mineru-result", id, layout, error }) && layout != null)
+                PostMineruMessage(new { type = "mineru-result", id, error = "窗口无法接收此 MinerU 解析结果。" });
+        }
+    }
+
+    private bool PostMineruMessage(object message)
+    {
+        if (IsDisposed || browser.CoreWebView2 == null || browser.CoreWebView2.Source != HomePage) return false;
+        var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+        try
+        {
+            browser.CoreWebView2.PostWebMessageAsJson(serializer.Serialize(message));
+            return true;
+        }
+        catch (System.Runtime.InteropServices.COMException) { return false; }
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        stealthTimer.Dispose();
         foreach (var request in new List<CancellationTokenSource>(azureRequests.Values)) request.Cancel();
+        foreach (var request in new List<CancellationTokenSource>(mineruRequests.Values)) request.Cancel();
         base.OnFormClosed(e);
     }
 
@@ -253,7 +375,9 @@ internal sealed partial class ReaderWindow : Form
         if (IsDisposed || browser.CoreWebView2 == null || browser.CoreWebView2.Source != HomePage) return;
         var core = browser.CoreWebView2;
         var handle = core.Environment.CreateWebFileSystemFileHandle(path, CoreWebView2FileSystemHandlePermission.ReadWrite);
-        core.PostWebMessageAsJson(json.Serialize(new { type = "pdf-file" }), new List<object> { handle });
+        pdfFilePath = path;
+        pdfFileId = Guid.NewGuid().ToString("N");
+        core.PostWebMessageAsJson(json.Serialize(new { type = "pdf-file", fileId = pdfFileId }), new List<object> { handle });
     }
 
     private void ReportPdfOpenError(Exception error)

@@ -46,6 +46,7 @@ internal sealed partial class ReaderWindow
         DwmSetWindowAttribute(Handle, renderPolicy, ref disabled, sizeof(int));
         DwmSetWindowAttribute(Handle, cornerPreference, ref square, sizeof(int));
         DwmSetWindowAttribute(Handle, borderColor, ref noBorder, sizeof(int));
+        SetExitShortcut(exitModifiers, exitKey);
     }
 
     private void InitializeChrome()
@@ -166,6 +167,12 @@ internal sealed partial class ReaderWindow
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == WmHotKey && exitHotKeyId != 0 && message.WParam.ToInt32() == exitHotKeyId)
+        {
+            Close();
+            message.Result = IntPtr.Zero;
+            return;
+        }
         if (message.Msg == WmNcCalcSize)
         {
             message.Result = IntPtr.Zero;

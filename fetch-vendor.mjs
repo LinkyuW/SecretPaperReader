@@ -8,6 +8,8 @@ const fonts = "https://cdn.jsdelivr.net/npm/@fontsource/";
 const files = [
   ["pdfjs.tgz", "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-5.4.624.tgz",
     "sm6TxKTtWv1Oh6n3C6J6a8odejb5uO4A4zo/2dgkHuC0iu8ZMAXOezEODkVaoVp8nX1Xzr+0WxFJJmUr45hQzg=="],
+  ["katex.tgz", "https://registry.npmjs.org/katex/-/katex-0.19.1.tgz",
+    "jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA=="],
   ["webview2.zip", "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3912.50/microsoft.web.webview2.1.0.3912.50.nupkg"],
   ["crimson-text.woff2", fonts + "crimson-text/files/crimson-text-latin-400-normal.woff2"],
   ["crimson-text-semibold.woff2", fonts + "crimson-text/files/crimson-text-latin-600-normal.woff2"],

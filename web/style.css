@@ -169,6 +169,9 @@ button svg {
 .paper > :last-child { margin-bottom: 0; }
 .paper ::selection { color: #172b24; background: #c5e5d4; }
 .pdf-highlight { color: inherit; background: #ffd83669; border-radius: .09em; }
+.inline-formula .katex { font-size: 1em; }
+.inline-formula .katex-mathml { user-select: none; }
+.original-symbol { display: inline; padding: 0; color: var(--muted); text-decoration: underline dotted; text-underline-offset: .15em; }
 .paper figure { margin: 12px 0 17px; }
 .figure-button {
   display: block;
@@ -321,6 +324,14 @@ dialog canvas { display: block; width: 100%; height: auto; }
   gap: 8px;
 }
 #appearance strong { font-size: 15px; }
+#mineru-settings, #stealth-settings { padding-top: 8px; border-top: 1px solid var(--line); }
+#mineru-status, #exit-shortcut-status { margin: 6px 0 0; overflow-wrap: anywhere; }
+#mineru-status:empty, #exit-shortcut-status:empty { display: none; }
+.exit-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 5px; }
+.exit-controls select { padding: 3px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--ink); }
+.exit-controls button { padding: 4px 7px; background: var(--accent-soft); color: var(--accent); }
+.paper-provider-options .stealth-option { display: flex; align-items: center; gap: 6px; }
+.paper-provider-options .stealth-option input { width: auto; margin: 0; accent-color: var(--accent); }
 #paper-translation { width: 296px; padding: 10px 12px 13px; font-size: 13px; }
 #paper-translation header { align-items: center; justify-content: space-between; }
 .paper-language-switch { width: fit-content; max-width: 100%; flex-wrap: wrap; }

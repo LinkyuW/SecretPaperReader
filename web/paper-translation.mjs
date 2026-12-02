@@ -1,5 +1,6 @@
 import { joinTranslations, normalizeTranslation } from "./translation.mjs";
 import { createPaperCache } from "./paper-cache.mjs";
+import { hasInlineMarkup, protectMath } from "./inline-math.mjs";
 
 const modes = new Set(["source", "zh", "parallel"]);
 const byId = id => document.getElementById(id);
@@ -99,29 +100,52 @@ export function initializePaperTranslation({ service, loadLayout, onModeChange, 
     return value;
   }
 
-  async function resolveBlock(text, job) {
+  async function translateText(text, job, reusable = true) {
     const paper = job.source.paper;
-    const existing = await cache.read(paper, text);
+    const existing = reusable && await cache.read(paper, text);
     if (existing) return existing;
     const signal = job.controller.signal;
     const chunks = job.connection.chunks(text);
     const parts = [];
     for (const part of chunks) {
       signal.throwIfAborted();
-      let result = part === text ? null : await cache.read(paper, part);
+      let result = !reusable || part === text ? null : await cache.read(paper, part);
       if (!result) {
         signal.throwIfAborted();
         result = await job.connection.translate(part, AbortSignal.any([signal, AbortSignal.timeout(job.connection.timeout)]));
         signal.throwIfAborted();
-        if (!await cache.save(paper, part, result)) job.source.stats.volatile = true;
+        if (reusable && !await cache.save(paper, part, result)) job.source.stats.volatile = true;
       }
       parts.push(result);
     }
     if (chunks.length === 1 && chunks[0] === text) return parts[0];
     const result = joinTranslations(parts);
     signal.throwIfAborted();
-    if (!await cache.save(paper, text, result)) job.source.stats.volatile = true;
+    if (reusable && !await cache.save(paper, text, result)) job.source.stats.volatile = true;
     return result;
+  }
+
+  async function resolveBlock(block, text, job) {
+    const math = hasInlineMarkup(block) && protectMath(text);
+    if (!math) return translateText(text, job);
+    const existing = await cache.read(job.source.paper, text);
+    if (existing) return existing;
+
+    let translated;
+    try { translated = math.restore(await translateText(math.input, job, false)); }
+    catch (error) { if (error.code !== "no-match") throw error; }
+    if (!translated) {
+      const pieces = [];
+      for (const part of math.parts) {
+        if (part.markup) pieces.push(part.markup);
+        else if (/[a-z]{2,}/iu.test(part.text)) pieces.push(await translateText(part.text.trim(), job));
+        else pieces.push(part.text);
+      }
+      translated = joinTranslations(pieces);
+    }
+    job.controller.signal.throwIfAborted();
+    if (!await cache.save(job.source.paper, text, translated)) job.source.stats.volatile = true;
+    return translated;
   }
 
   async function translatePaper(job) {
@@ -156,7 +180,7 @@ export function initializePaperTranslation({ service, loadLayout, onModeChange, 
           if (!text) continue;
           let translated;
           try {
-            translated = await resolveBlock(text, job);
+            translated = await resolveBlock(block, text, job);
           } catch (error) {
             if (error.code !== "no-match") throw error;
             stats.unmatched++;
@@ -291,6 +315,13 @@ export function initializePaperTranslation({ service, loadLayout, onModeChange, 
         source.version = version;
         await cache.linkVersion(source.paper, version);
       }
+    },
+    layoutChanged() {
+      if (!source?.paper) return;
+      active?.controller.abort();
+      active = null;
+      source = { ...source, phase: "idle", message: "", stats: newProgress() };
+      updateDialog();
     },
     open() {
       if (!source || dialog.open) return;
