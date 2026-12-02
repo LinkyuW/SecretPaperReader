@@ -1,16 +1,13 @@
-# 🐟 摸鱼论文阅读器-SecretPaperReader
+# 🐟 Moo摸鱼论文阅读器-SecretPaperReader
 
-[简体中文](#简体中文) · [English](#english)
+手头有篇论文想看，但上班很难摸鱼？打开Moo，把界面设置成你工作页面的颜色，调低透明度，美美阅读论文，best paper向你招手。
 
-手头有篇论文想看，但是领导一直在你的身后晃悠？打开SPR，把界面设置成你工作页面的颜色，调低透明度，美美阅读论文，不再烦恼于导师的催促。
-
-Got a paper you want to read, but your boss keeps hovering behind you? Open SPR, match the interface color to your work screen, dial down the opacity, and read in peace — no more worrying about your advisor's nagging.
+Got a paper you want to read, but your boss keeps hovering behind you? Open SPR, match the interface color to your work screen, dial down the opacity, and read in peace.
 
 **[下载 Windows 版 EXE / Download for Windows](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
 
 https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 
-## 简体中文
 
 ### 小窗里能做什么
 
@@ -20,6 +17,7 @@ https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 - **🖍️ PDF 高光同步**。选中文字，右键点「高光并保存到 PDF」，批注会写入原文件。
 - **🎨 和工作页面用同一个背景色**。用「屏幕取色」匹配背景，还可以调透明度和窗口大小、置顶、隐藏工具栏。隐身模式会在鼠标移出时隐藏窗口，移回时恢复显示。
 - **📚 读到哪儿，下次接着看**。重开同一份 PDF 会恢复页码和滚动位置，也会加载之前保存的译文和 MinerU 版式。
+- **👻 隐身模式**。设置内可打开隐身模式，只有鼠标移动到当前窗口位置才会显示内容。
 
 ### 四步开读
 
@@ -27,8 +25,6 @@ https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 2. 把论文拖进窗口，按 `←`、`→` 翻页。在阅读区右键可跳到指定页码、打开全文翻译或找回工具栏。
 3. 用 `Ctrl+,` 打开设置，试试取色和透明度。拖动窗口边缘或角落可以调整大小，拖顶部空白处可以移动窗口。
 4. 把鼠标移到右上角可找到最小化、最大化和关闭区域。「隐身与快捷键」里可开启隐身模式，默认按 `Shift+F` 立即退出。
-
-本机模式用 PDF.js 解析。点 MinerU 的「解析当前 PDF」会把当前文件上传到 MinerU。在线翻译会把选中文字或待译段落发给所选服务，译文保存在本机。可在「全文翻译 → 译文缓存」清除本篇或全部译文。
 
 ### 从源码构建
 
@@ -40,7 +36,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 构建产物在 `dist\PaperWindow.exe`。程序使用 WinForms 和 WebView2，译文缓存在本机的 IndexedDB。PDF.js、KaTeX、WebView2 SDK 及字体的许可文件随资源打包。
 
-## English
 
 ### What the mini reader can do
 
@@ -50,6 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 - **🖍️ Sync highlights to the PDF.** Select text and choose 「高光并保存到 PDF」 (Highlight and save to PDF) to write the annotation to the original file.
 - **🎨 Match your work page.** Pick the background color from your screen, adjust the opacity and window size, pin the reader on top, or hide the toolbar. Stealth mode hides the window when your mouse leaves it and shows it again when you move back.
 - **📚 Pick up where you left off.** Reopen the same PDF to restore the page and scroll position, along with cached translations and the MinerU layout.
+- **👻 Incognito Mode**. You can turn on Incognito Mode in the settings, and the content will only show when the mouse moves over the current window.
 
 ### Get started in four steps
 
@@ -58,7 +54,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 3. Press `Ctrl+,` to open Settings and try the screen color picker or opacity control. Drag an edge or corner to resize, or drag the blank strip at the top to move the window.
 4. Hover at the top right to find the minimize, maximize, and close controls. Enable stealth mode in the shortcuts settings. The default quick-exit shortcut is `Shift+F`.
 
-Local parsing runs in PDF.js. Choosing to parse the current PDF with MinerU uploads that file to MinerU. Online translation sends the selected text or paragraphs to the chosen translation service. Translations are saved locally and can be cleared for the current paper or for all papers in the translation cache settings.
 
 ### Build from source
 
