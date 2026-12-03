@@ -4,7 +4,7 @@
 
 Got a paper you want to read, but your boss keeps hovering behind you? Open SPR, match the interface color to your work screen, dial down the opacity, and read in peace.
 
-**[下载 Windows 版 EXE / Download for Windows](https://github.com/LinkyuW/SecretPaperReader/releases/latest)**
+**[下载 Windows 版 EXE / Download for Windows](https://github.com/LinkyuW/SecretPaperReader/releases/latest)** · [v1.1 发布说明 / Release notes](https://github.com/LinkyuW/SecretPaperReader/releases/tag/v1.1)
 
 https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 
@@ -12,9 +12,9 @@ https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 ### 小窗里能做什么
 
 - **📄 拖进 PDF 就开读**。PDF.js 在本机提取文字和插图，把双栏论文重排到窄窗口。看复杂表格、公式或扫描页时，可以切到「原页」。
-- **🧮 MinerU 精准解析**。在「设置 → PDF 解析（MinerU 精准）」填入 MinerU API Token，就能解析复杂版面。小窗会用 PDF.js 补回能定位的符号，并用 KaTeX 排版行内公式。无法确认的符号可点开对照原 PDF。
+- **🧮 MinerU 精准解析**。在「设置 → PDF 解析（MinerU 精准）」填入 API Token，可选 **Pipeline** 或 **VLM**，两种解析结果分别缓存在本机。小窗会用 PDF.js 补回能定位的符号，并用 KaTeX 排版行内公式。无法确认的符号可点开对照原 PDF。
 - **🌏 英文论文译成中文**。支持划词翻译、全文翻译、纯中文和逐段中英对照。可以使用 MyMemory 的免费额度，也可以填入自己的 Azure AI Translator Key。额度由相应服务提供。
-- **🖍️ PDF 高光同步**。选中文字，右键点「高光并保存到 PDF」，批注会写入原文件。
+- **🖍️ 高光和笔记写回原 PDF**。选中文字，右键高光或添加笔记。带笔记的高光旁会出现一个黄色小气泡，点一下就能打开那条笔记。双语模式下气泡跟随原文，也可以右键查看「本页笔记」。
 - **🎨 和工作页面用同一个背景色**。用「屏幕取色」匹配背景，还可以调透明度和窗口大小、置顶、隐藏工具栏。隐身模式会在鼠标移出时隐藏窗口，移回时恢复显示。
 - **📚 读到哪儿，下次接着看**。重开同一份 PDF 会恢复页码和滚动位置，也会加载之前保存的译文和 MinerU 版式。
 - **👻 隐身模式**。设置内可打开隐身模式，只有鼠标移动到当前窗口位置才会显示内容。
@@ -40,9 +40,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ### What the mini reader can do
 
 - **📄 Drag in a PDF and start reading.** PDF.js extracts text and figures locally and reflows two-column papers into a narrow window. Switch to the original PDF view for complex tables, equations, or scanned pages.
-- **🧮 Parse complex layouts with MinerU.** Enter a MinerU API token under 「设置 → PDF 解析（MinerU 精准）」 (Settings → PDF Parsing). The reader uses PDF.js to recover symbols when it can locate them in the original PDF, and typesets inline equations with KaTeX. Click an unconfirmed symbol to check it against the original.
+- **🧮 Parse complex layouts with MinerU.** Enter your API token under 「设置 → PDF 解析（MinerU 精准）」 (Settings → PDF Parsing) and choose **Pipeline** or **VLM**. Results are cached locally for each mode. The reader uses PDF.js to recover symbols it can locate and KaTeX to typeset inline equations. Click an unconfirmed symbol to check it against the original.
 - **🌏 Translate English papers into Chinese.** Translate a selection or the full text, then read in Chinese or see each English paragraph paired with its Chinese translation. Use MyMemory's free quota or bring your own Azure AI Translator key. Quotas are set by each service.
-- **🖍️ Sync highlights to the PDF.** Select text and choose 「高光并保存到 PDF」 (Highlight and save to PDF) to write the annotation to the original file.
+- **🖍️ Save highlights and notes to the PDF.** Select text, then right-click to highlight it or add a note. Click the small yellow bubble next to a highlight to open its note. In bilingual view, the bubble follows the original text. You can also open the page's notes from the right-click menu.
 - **🎨 Match your work page.** Pick the background color from your screen, adjust the opacity and window size, pin the reader on top, or hide the toolbar. Stealth mode hides the window when your mouse leaves it and shows it again when you move back.
 - **📚 Pick up where you left off.** Reopen the same PDF to restore the page and scroll position, along with cached translations and the MinerU layout.
 - **👻 Incognito Mode**. You can turn on Incognito Mode in the settings, and the content will only show when the mouse moves over the current window.

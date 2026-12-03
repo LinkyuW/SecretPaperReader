@@ -35,12 +35,14 @@
   <div id="drop-target" class="drop-target" hidden><span>松开鼠标，打开 PDF</span></div>
   <div id="context" class="context" role="menu" aria-label="阅读菜单" hidden>
     <button id="highlight" role="menuitem" type="button">高光并保存到 PDF</button>
+    <button id="add-pdf-note" role="menuitem" type="button" aria-haspopup="dialog" hidden>添加笔记</button>
     <button id="translate" role="menuitem" type="button">在线翻译成简体中文</button>
     <button id="copy-text" role="menuitem" type="button">复制选中文字</button>
     <div id="context-pages" role="group" aria-label="论文操作" hidden>
       <button id="previous" role="menuitem" type="button" disabled>上一页</button>
       <button id="next" role="menuitem" type="button" disabled>下一页</button>
       <button id="jump" role="menuitem" type="button" aria-haspopup="dialog">跳转到页码</button>
+      <button id="view-pdf-notes" role="menuitem" type="button" aria-haspopup="dialog" hidden>本页笔记</button>
       <button id="open-paper-translation" role="menuitem" type="button" aria-haspopup="dialog">全文翻译</button>
     </div>
     <div id="context-view" role="group" aria-label="界面显示" hidden>
@@ -62,6 +64,20 @@
       <button id="copy-translation" type="button" hidden>复制译文</button>
     </footer>
   </section>
+  <dialog id="pdf-notes" aria-labelledby="pdf-notes-title">
+    <header>
+      <strong id="pdf-notes-title">添加笔记</strong>
+      <button id="close-pdf-notes" class="close" type="button" aria-label="关闭笔记">×</button>
+    </header>
+    <form id="pdf-note-form" hidden>
+      <textarea id="pdf-note-text" rows="4" aria-label="笔记内容" placeholder="写下笔记…" required></textarea>
+      <p id="pdf-note-status" role="status"></p>
+      <div class="paper-translation-actions">
+        <button id="save-pdf-note" type="submit">保存到 PDF</button>
+      </div>
+    </form>
+    <div id="pdf-note-entries" hidden></div>
+  </dialog>
   <dialog id="paper-translation" aria-labelledby="paper-translation-title">
     <header>
       <strong id="paper-translation-title">全文翻译</strong>
@@ -168,11 +184,18 @@
         <label for="mineru-token">MinerU API</label>
         <input id="mineru-token" type="password" autocomplete="off" spellcheck="false" maxlength="4096">
         <div class="cache-actions">
-          <button id="mineru-save-token" type="button">保存 Token</button>
-          <button id="mineru-clear-token" type="button">清除 Token</button>
+          <button id="mineru-save-token" type="button">保存</button>
+          <button id="mineru-clear-token" type="button">清除</button>
         </div>
+        <label class="translation-provider-row mineru-model-row" for="mineru-model">
+          解析方式
+          <select id="mineru-model">
+            <option value="pipeline">Pipeline</option>
+            <option value="vlm">VLM</option>
+          </select>
+        </label>
         <small>最多 200 MB、200 页。可用本机 PDF.js 的文字修复能定位的乱码段落。</small>
-        <small>点「解析当前 PDF」会把文件上传到 MinerU。</small>
+        <small>解析时会把当前 PDF 上传到 MinerU。</small>
         <div class="cache-actions">
           <button id="mineru-start" type="submit">解析当前 PDF</button>
           <button id="mineru-stop" type="button" hidden>停止等待</button>

@@ -400,6 +400,24 @@ function missingGlyph(part) {
   return !part.formula && undecodedText.test(part.text);
 }
 
+const leadingSubscript = /^([A-Za-z])\s*_\s*(?:\{\s*([A-Za-z0-9])\s*\}|([A-Za-z0-9]))/du;
+
+function normalizeMathSpelling(latex) {
+  return latex.replace(/\s+/gu, "").replace(/\\(?:mathbb|mathcal|mathbf|mathrm|mathit|mathsf)\{([A-Za-z])\}/gu, "$1")
+    .replace(/([_^])\{([A-Za-z0-9])\}/gu, "$1$2");
+}
+
+function checkLeadingSubscript(latex, sourceIndex, native) {
+  const reference = native && leadingSubscript.exec(native);
+  if (!reference || reference[1] !== sourceIndex[1]) return latex;
+  const before = sourceIndex[2] ?? sourceIndex[3];
+  const after = reference[2] ?? reference[3];
+  if (/^\d$/u.test(before) === /^\d$/u.test(after)) return latex;
+  const [start, end] = sourceIndex.indices[2] ?? sourceIndex.indices[3];
+  const candidate = latex.slice(0, start) + after + latex.slice(end);
+  return normalizeMathSpelling(candidate) === normalizeMathSpelling(native) ? candidate : latex;
+}
+
 function restoresGlyphs(nativeText, parts) {
   const compact = text => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\p{Sm}\p{Co}\uFFFD]/gu, "");
   const original = compact(nativeText);
@@ -495,7 +513,11 @@ export function layoutMineruPage(content, page, pageNumber, result) {
   function formulaPart(text, box) {
     const input = removeMathDelimiters(text);
     const hasSource = Boolean(input && !undecodedText.test(input));
-    if (hasSource && typesetFormula(input)) return { formula: true, box, latex: input, text: "$" + input + "$" };
+    if (hasSource && typesetFormula(input)) {
+      const index = box && leadingSubscript.exec(input);
+      const latex = index ? checkLeadingSubscript(input, index, formulaInBox(content, page, box)) : input;
+      return { formula: true, box, latex, text: "$" + latex + "$" };
+    }
     const native = formulaInBox(content, page, box);
     if (typesetFormula(native)) return { formula: true, box, latex: native, text: "$" + native + "$" };
     return { formula: true, box, text: hasSource ? invalidFormula : missingFormula };
@@ -551,7 +573,7 @@ export function layoutMineruPage(content, page, pageNumber, result) {
   }
 
   function recognizedText(parts, inline, region) {
-    const text = { text: safeText(partText(parts)), sources: [], unmapped: true };
+    const text = { text: safeText(partText(parts)), sources: [], unmapped: true, region };
     if (inline) text.inline = parts.map(part => ({ ...part, box: part.box ?? region, text: safeText(part.text) }));
     return text;
   }

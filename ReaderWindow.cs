@@ -18,7 +18,7 @@ internal sealed partial class ReaderWindow : Form
     private readonly string profileFolder;
     private readonly string appFolder;
     private bool pickingColor;
-    private bool choosingPdf;
+    private bool choosingFile;
     private readonly Dictionary<Guid, CancellationTokenSource> azureRequests = new Dictionary<Guid, CancellationTokenSource>();
     private readonly Dictionary<Guid, CancellationTokenSource> mineruRequests = new Dictionary<Guid, CancellationTokenSource>();
     private readonly MineruParser mineru = new MineruParser();
@@ -163,7 +163,7 @@ internal sealed partial class ReaderWindow : Form
                 if (!pickingColor) await PickScreenColor();
                 break;
             case "open-pdf":
-                if (!choosingPdf) await ChoosePdf();
+                if (!choosingFile) await ChoosePdf();
                 break;
             case "azure-translate":
                 await TranslateWithAzure(message);
@@ -287,6 +287,7 @@ internal sealed partial class ReaderWindow : Form
             return;
         }
 
+        string model = MessageText(message, "model") ?? "pipeline";
         using (var cancellation = new CancellationTokenSource())
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
         {
@@ -300,7 +301,7 @@ internal sealed partial class ReaderWindow : Form
             try
             {
                 layout = await mineru.Parse(pdfFilePath, MessageText(message, "digest"), token,
-                    progress, timeout.Token);
+                    progress, timeout.Token, model);
             }
             catch (MineruException problem) { error = problem.Message; }
             catch (OperationCanceledException) { error = "等待 MinerU 解析超时，请稍后重试。"; }
@@ -351,7 +352,7 @@ internal sealed partial class ReaderWindow : Form
 
     private async Task ChoosePdf()
     {
-        choosingPdf = true;
+        choosingFile = true;
         try
         {
             await Task.Yield();
@@ -365,7 +366,7 @@ internal sealed partial class ReaderWindow : Form
             }
         }
         catch (Exception error) { ReportPdfOpenError(error); }
-        finally { choosingPdf = false; }
+        finally { choosingFile = false; }
     }
 
     private void SendPdfFile(string path)

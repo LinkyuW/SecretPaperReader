@@ -75,6 +75,44 @@ function sourceSelection(range) {
   return selections;
 }
 
+function appendNormalized(target, character, position) {
+  for (let part of character.normalize("NFKC")) {
+    if (/\s/u.test(part)) {
+      if (!target.text || target.text.endsWith(" ")) continue;
+      part = " ";
+    }
+    target.text += part;
+    for (let i = 0; i < part.length; i++) target.offsets.push(position);
+  }
+}
+
+function exactTextSelection(value, text) {
+  const query = value.normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const spans = new Map();
+  if (!query) return spans;
+  const original = { text: "", offsets: [] };
+  let itemIndex = 0;
+  for (const item of text.items) {
+    if (typeof item.str !== "string") continue;
+    let from = 0;
+    for (const character of item.str) {
+      const to = from + character.length;
+      appendNormalized(original, character, { itemIndex, from, to });
+      from = to;
+    }
+    if (item.hasEOL) appendNormalized(original, " ", null);
+    itemIndex++;
+  }
+  const start = original.text.indexOf(query);
+  if (start < 0 || original.text.indexOf(query, start + 1) >= 0) return spans;
+  for (const position of original.offsets.slice(start, start + query.length)) {
+    if (!position) continue;
+    if (!spans.has(position.itemIndex)) spans.set(position.itemIndex, []);
+    spans.get(position.itemIndex).push([position.from, position.to]);
+  }
+  return spans;
+}
+
 function textRects(node, from, to) {
   const range = new Range();
   range.setStart(node, from);
@@ -142,14 +180,14 @@ function mergeBoxes(boxes) {
   return merged;
 }
 
-export async function selectedPageBoxes(range, state) {
+export async function selectedPageBoxes(range, state, exactText) {
   if (state.frame) {
     const rectangles = [];
     for (const { node, from, to } of selectedParts(range))
       if (state.frame.contains(node)) rectangles.push(...textRects(node, from, to));
     return mergeBoxes(frameBoxes(rectangles, state.frame, state.geometry));
   }
-  const spans = sourceSelection(range);
+  const spans = exactText === undefined ? sourceSelection(range) : exactTextSelection(exactText, state.text);
   if (!spans.size) return [];
   return withMeasuredText(state, (divs, frame) => {
     const rectangles = [];
@@ -175,7 +213,7 @@ function corners(box) {
   return [[box.left, box.top], [box.right, box.top], [box.left, box.bottom], [box.right, box.bottom]];
 }
 
-export function createPdfHighlight(boxes, geometry, pageIndex) {
+export function createPdfHighlight(boxes, geometry, pageIndex, contents) {
   const quadPoints = new Float32Array(boxes.length * 8);
   const outlines = [];
   const pdfBoxes = boxes.map(box => bounds(corners(box).map(point => geometry.convertToPdfPoint(...point))));
@@ -184,43 +222,62 @@ export function createPdfHighlight(boxes, geometry, pageIndex) {
     quadPoints.set([left, high, right, high, left, low, right, low], index * 8);
     outlines.push([left, high, right, high, right, low, left, low]);
   }
-  return {
+  const annotation = {
     annotationType: AnnotationEditorType.HIGHLIGHT, pageIndex, color: highlightColor,
     date: new Date(), opacity: .48, rotation: 0, quadPoints, outlines,
     rect: [Math.min(...pdfBoxes.map(box => box.left)), Math.min(...pdfBoxes.map(box => box.top)),
       Math.max(...pdfBoxes.map(box => box.right)), Math.max(...pdfBoxes.map(box => box.bottom))]
   };
+  if (contents) {
+    const { pageX, pageWidth } = geometry.rawDims;
+    const right = pageX + pageWidth + 1;
+    const top = annotation.rect[3];
+    annotation.popup = { contents, rect: [right, top - 100, right + 180, top] };
+  }
+  return annotation;
 }
 
-function annotationBoxes(annotations, geometry) {
+function annotationBoxes(annotation, geometry) {
   const boxes = [];
-  for (const annotation of annotations) {
-    if (!isHighlight(annotation)) continue;
-    const points = annotation.quadPoints;
-    if (points?.length >= 8) {
-      for (let offset = 0; offset + 7 < points.length; offset += 8) {
-        const coordinates = [];
-        for (let i = offset; i < offset + 8; i += 2)
-          coordinates.push(geometry.convertToViewportPoint(points[i], points[i + 1]));
-        boxes.push(bounds(coordinates));
-      }
-    } else if (annotation.rect?.length === 4) {
-      const [left, top, right, bottom] = annotation.rect;
-      boxes.push(bounds(corners({ left, top, right, bottom }).map(point => geometry.convertToViewportPoint(...point))));
+  const points = annotation.quadPoints;
+  if (points?.length >= 8) {
+    for (let offset = 0; offset + 7 < points.length; offset += 8) {
+      const coordinates = [];
+      for (let i = offset; i < offset + 8; i += 2)
+        coordinates.push(geometry.convertToViewportPoint(points[i], points[i + 1]));
+      boxes.push(bounds(coordinates));
     }
+  } else if (annotation.rect?.length === 4) {
+    const [left, top, right, bottom] = annotation.rect;
+    boxes.push(bounds(corners({ left, top, right, bottom }).map(point => geometry.convertToViewportPoint(...point))));
   }
-  return boxes;
+  return boxes.filter(box => [box.left, box.top, box.right, box.bottom].every(Number.isFinite));
 }
 
 export function isHighlight(annotation) {
   return annotation.subtype === "Highlight" && !annotation.hidden;
 }
 
-export async function readingHighlights(state) {
-  const boxes = annotationBoxes(await state.page.getAnnotations({ intent: "display" }), state.geometry);
+export function readPageNotes(annotations, geometry) {
+  return annotations.filter(annotation => !annotation.hidden &&
+    (annotation.subtype === "Highlight" || annotation.subtype === "Text") && annotation.contentsObj?.str?.trim())
+    .map(annotation => ({
+      id: annotation.id,
+      contents: annotation.contentsObj.str,
+      boxes: isHighlight(annotation) ? annotationBoxes(annotation, geometry) : []
+    }));
+}
+
+export async function readingHighlights(state, annotations) {
+  const notes = new Map(state.notes.map(note => [note.id, note]));
+  const boxes = annotations.filter(isHighlight).flatMap(annotation => {
+    const note = notes.get(annotation.id);
+    return (note?.boxes ?? annotationBoxes(annotation, state.geometry)).map(box => ({ ...box, note }));
+  });
   if (!boxes.length) return null;
   return withMeasuredText(state, (divs, frame) => {
-    const result = new Map();
+    const highlights = new Map();
+    const noteSpans = new Map();
     for (let item = 0; item < divs.length; item++) {
       const node = divs[item].firstChild;
       if (!node?.length) continue;
@@ -234,17 +291,105 @@ export async function readingHighlights(state) {
       for (const character of node.textContent) {
         const end = offset + character.length;
         const rectangles = frameBoxes(textRects(node, offset, end), frame, state.geometry);
-        const inside = rectangles.some(rect => {
-          const x = (rect.left + rect.right) / 2;
-          const y = (rect.top + rect.bottom) / 2;
-          return candidates.some(box => x >= box.left - .3 && x <= box.right + .3 &&
-            y >= box.top && y <= box.bottom);
-        });
-        if (inside) matches.push([offset, end]);
+        let marked = false;
+        for (const box of candidates) {
+          const inside = rectangles.some(rect => {
+            const x = (rect.left + rect.right) / 2;
+            const y = (rect.top + rect.bottom) / 2;
+            return x >= box.left - .3 && x <= box.right + .3 && y >= box.top && y <= box.bottom;
+          });
+          if (!inside) continue;
+          marked = true;
+          if (!box.note) continue;
+          if (!noteSpans.has(box.note)) noteSpans.set(box.note, new Map());
+          const items = noteSpans.get(box.note);
+          if (!items.has(item)) items.set(item, []);
+          items.get(item).push([offset, end]);
+        }
+        if (marked) matches.push([offset, end]);
         offset = end;
       }
-      if (matches.length) result.set(item, mergeSpans(matches));
+      if (matches.length) highlights.set(item, mergeSpans(matches));
     }
-    return result;
+    for (const items of noteSpans.values())
+      for (const [item, intervals] of items) items.set(item, mergeSpans(intervals));
+    return { highlights, noteSpans };
   });
+}
+
+function characterRange(node, from, to = from + 1) {
+  const range = new Range();
+  range.setStart(node, from);
+  range.setEnd(node, to);
+  return range;
+}
+
+function mappedNoteAnchor(rendered, spans) {
+  for (let index = rendered.length - 1; index >= 0; index--) {
+    const { node, block } = rendered[index];
+    let last = -1;
+    for (const source of block.sources) {
+      const intervals = spans.get(source.item);
+      if (!intervals) continue;
+      const end = source.starts.findLastIndex((start, offset) =>
+        /\S/u.test(block.text[source.from + offset]) &&
+        intervals.some(([from, to]) => start < to && source.ends[offset] > from));
+      if (end >= 0) last = Math.max(last, source.from + end);
+    }
+    if (last < 0) continue;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const { from = Infinity } = readingNodes.get(text) ?? {};
+      if (last >= from && last < from + text.length)
+        return { node, range: characterRange(text, last - from) };
+    }
+  }
+  return null;
+}
+
+function unmappedNoteAnchor(rendered, quote, box) {
+  let anchor;
+  for (const { node, block } of rendered) {
+    if (!block.unmapped) continue;
+    const region = block.region;
+    if (region && (region.right < box.left || region.left > box.right ||
+        region.bottom < box.top || region.top > box.bottom)) continue;
+    const contents = { text: "", offsets: [] };
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (text.parentElement.closest(".inline-formula, .original-symbol")) {
+        appendNormalized(contents, "\u0000", null);
+        continue;
+      }
+      let from = 0;
+      for (const character of text.data) {
+        const to = from + character.length;
+        appendNormalized(contents, character, { text, from, to });
+        from = to;
+      }
+    }
+    const start = contents.text.indexOf(quote);
+    if (start < 0) continue;
+    if (anchor || contents.text.indexOf(quote, start + 1) >= 0) return null;
+    const last = contents.offsets[start + quote.length - 1];
+    anchor = { node, range: characterRange(last.text, last.from, last.to) };
+  }
+  return anchor;
+}
+
+export function readingNoteAnchors(rendered, noteSpans, text) {
+  if (!noteSpans?.size) return [];
+  const items = text.items.filter(item => typeof item.str === "string");
+  const anchors = [];
+  for (const [note, spans] of noteSpans) {
+    let anchor = mappedNoteAnchor(rendered, spans);
+    if (!anchor) {
+      const quote = [...spans].flatMap(([item, intervals]) =>
+        intervals.map(([from, to]) => items[item].str.slice(from, to)))
+        .join(" ").normalize("NFKC").replace(/\s+/gu, " ").trim();
+      if (quote) anchor = unmappedNoteAnchor(rendered, quote, note.boxes.at(-1));
+    }
+    if (anchor) anchors.push({ ...anchor, note });
+  }
+  return anchors;
 }

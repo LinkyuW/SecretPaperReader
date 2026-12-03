@@ -15,6 +15,7 @@ const nativeOperators = new Map([
   ["∈", "\\in "], ["∉", "\\notin "], ["≤", "\\le "], ["≥", "\\ge "], ["≠", "\\ne "],
   ["∞", "\\infty "], ["→", "\\to "], ["{", "\\{"], ["}", "\\}"], ["|", "\\vert "]
 ]);
+const relation = /^[=<>≤≥≠∈∉]$/u;
 
 function scriptAt(piece, base) {
   const isScript = piece.size < base.size * .92 && Math.abs(piece.y - base.y) > base.size * .085;
@@ -68,9 +69,10 @@ export function formulaInBox(content, page, box) {
   for (const [index, piece] of pieces.entries()) {
     const prior = pieces[index - 1];
     const script = scriptAt(piece, base);
+    const gapLimit = prior && (relation.test(prior.text) || relation.test(piece.text)) ? .56 : .5;
     // Stacked and overlapping runs require formula structure, which the text layer does not contain.
     if (Math.abs(piece.y - base.y) > base.size * (script ? .47 : .13) ||
-        prior && (prior.right - piece.x > tolerance || piece.x - prior.right > base.size * .5)) return null;
+        prior && (prior.right - piece.x > tolerance || piece.x - prior.right > base.size * gapLimit)) return null;
   }
   const encoded = runs.map(run => ({ ...run,
     text: [...run.text].map(symbol => nativeOperators.get(symbol) ?? symbol).join("")
@@ -103,10 +105,49 @@ function uniqueGap(text, left, right) {
   return match;
 }
 
+function alignWholeLine(part, glyphs, original) {
+  if (glyphs.length < 2 || glyphs.length > 8) return null;
+  const pieces = [];
+  let from = 0;
+  for (const glyph of glyphs) {
+    pieces.push(matchable(stripScripts(part.slice(from, glyph.index))));
+    from = glyph.index + glyph[0].length;
+  }
+  pieces.push(matchable(stripScripts(part.slice(from))));
+  if (pieces.join("").length < 12 || pieces.slice(1, -1).some(piece => !piece)) return null;
+  const escaped = pieces.map(piece => piece.replace(/[.*+?^$(){}|[\]\\]/gu, "\\$&"));
+  const pattern = gap => new RegExp("^" + escaped.join("(" + gap + ")") + "$", "du");
+  const greedy = pattern("[\\p{L}\\p{N}\\p{Sm}]{1,4}").exec(original)?.indices;
+  const shortest = pattern("[\\p{L}\\p{N}\\p{Sm}]{1,4}?").exec(original)?.indices;
+  if (!greedy || !shortest || greedy.some(([start, end], index) =>
+    start !== shortest[index][0] || end !== shortest[index][1])) return null;
+  return greedy.slice(1);
+}
+
 export function recoverGlyphs(parts, native, content, page) {
   if (!native?.text) return parts;
   const { compact, offsets } = nativeCharacters(native.text);
   const items = content.items.filter(item => typeof item.str === "string");
+
+  function readGap(match, box) {
+    const [first, last] = match;
+    const start = offsets[first].start, end = offsets[last - 1].end;
+    const pieces = native.sources.filter(source => source.from < end && source.to > start).map(source => {
+      const raw = native.text.slice(Math.max(start, source.from), Math.min(end, source.to));
+      const [, , c, d, , y] = Util.transform(page.transform, items[source.item].transform);
+      return { raw, text: raw.normalize("NFKC").replace(/\s/gu, ""), y, size: Math.hypot(c, d) };
+    });
+    const base = pieces[0];
+    if (!base) return null;
+    const text = pieces.map(piece => piece.text).join("");
+    if (!/^[\p{L}\p{N}\p{Sm}]{1,4}$/u.test(text)) return null;
+    const runs = mathRuns(pieces, base);
+    if (runs.length === 1 && !pieces.some(piece => mathLetter.test(piece.raw)))
+      return [...text].length < 3 ? { text, box } : null;
+    if (!/^[\p{L}\p{N}]+$/u.test(text)) return null;
+    const latex = mathFromRuns(runs);
+    return { text: "$" + latex + "$", latex, formula: true, recovered: true, box };
+  }
 
   function recover(before, after, box) {
     const a = matchable(stripScripts(before)), b = matchable(stripScripts(after));
@@ -115,25 +156,8 @@ export function recoverGlyphs(parts, native, content, page) {
     for (const [left, right] of anchorLengths) {
       const match = uniqueGap(compact, a.slice(-left), b.slice(0, right));
       if (!match) continue;
-      const [first, last] = match;
-      const start = offsets[first].start, end = offsets[last - 1].end;
-      const pieces = native.sources.filter(source => source.from < end && source.to > start).map(source => {
-        const raw = native.text.slice(Math.max(start, source.from), Math.min(end, source.to));
-        const [, , c, d, , y] = Util.transform(page.transform, items[source.item].transform);
-        return { raw, text: raw.normalize("NFKC").replace(/\s/gu, ""), y, size: Math.hypot(c, d) };
-      });
-      const base = pieces[0];
-      if (!base) continue;
-      const text = pieces.map(piece => piece.text).join("");
-      if (!/^[\p{L}\p{N}\p{Sm}]{1,4}$/u.test(text)) continue;
-      const runs = mathRuns(pieces, base);
-      if (runs.length === 1 && !pieces.some(piece => mathLetter.test(piece.raw))) {
-        if ([...text].length < 3) return { text, box };
-        continue;
-      }
-      if (!/^[\p{L}\p{N}]+$/u.test(text)) continue;
-      const latex = mathFromRuns(runs);
-      return { text: "$" + latex + "$", latex, formula: true, recovered: true, box };
+      const item = readGap(match, box);
+      if (item) return item;
     }
     return null;
   }
@@ -152,11 +176,12 @@ export function recoverGlyphs(parts, native, content, page) {
     while (next < parts.length && !parts[next].formula && !missingGlyphs(parts[next].text).length) next++;
     const leading = parts.slice(previous + 1, index).map(piece => piece.text).join(" ");
     const trailing = parts.slice(index + 1, next).map(piece => piece.text).join(" ");
+    const wholeLine = parts.length === 1 ? alignWholeLine(part.text, glyphs, compact) : null;
     for (const [number, glyph] of glyphs.entries()) {
       const end = glyph.index + glyph[0].length;
       const before = (number === 0 ? leading : "") + part.text.slice(from, glyph.index);
       const after = part.text.slice(end, glyphs[number + 1]?.index) + (number === glyphs.length - 1 ? trailing : "");
-      const addition = recover(before, after, part.box);
+      const addition = wholeLine && readGap(wholeLine[number], part.box) || recover(before, after, part.box);
       const knownBase = glyph.groups.base;
       const replacement = addition && (!knownBase || addition.latex?.startsWith(knownBase)) ? addition : null;
       if (glyph.index > from) repaired.push({ ...part, text: part.text.slice(from, glyph.index), join: from === 0 ? part.join : false });

@@ -1,4 +1,8 @@
 const byId = id => document.getElementById(id);
+const modelPreference = "paperWindowMineruModel";
+const isModel = model => model === "pipeline" || model === "vlm";
+const modelLabel = model => model === "vlm" ? "VLM" : "Pipeline";
+const preferredModel = () => localStorage.getItem(modelPreference) === "vlm" ? "vlm" : "pipeline";
 
 function parsePages(layout, pageCount) {
   const result = JSON.parse(layout);
@@ -15,6 +19,52 @@ function parsePages(layout, pageCount) {
   }
   if (!pages.size) throw new Error("MinerU 没有识别出可显示的页面。");
   return pages;
+}
+
+function isCrossPageLine(line) {
+  const spans = line?.spans;
+  return Array.isArray(spans) && spans.length > 0 && spans.every(span => span?.cross_page === true);
+}
+
+function containsLine(box, line) {
+  const bounds = line?.bbox;
+  if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite) ||
+      !Array.isArray(bounds) || bounds.length !== 4 || !bounds.every(Number.isFinite)) return false;
+  const [left, top, right, bottom] = bounds;
+  return left >= box[0] - 2 && top >= box[1] - 2 && right <= box[2] + 2 && bottom <= box[3] + 2;
+}
+
+export function restoreMineruPageBreaks(pages) {
+  if (!pages) return pages;
+  const result = new Map(pages);
+  for (const number of pages.keys()) {
+    const page = result.get(number), nextPage = result.get(number + 1);
+    if (!nextPage) continue;
+    const currentBlocks = [...page.para_blocks], nextBlocks = [...nextPage.para_blocks];
+    let moved = false;
+    for (const [index, block] of currentBlocks.entries()) {
+      if (block?.type !== "text" || !Array.isArray(block.lines)) continue;
+      const first = block.lines.findIndex(isCrossPageLine);
+      if (first <= 0) continue;
+      const carried = block.lines.slice(first);
+      if (!carried.every(isCrossPageLine)) continue;
+      // MinerU leaves the original block empty after copying its lines to the previous page.
+      const destinations = nextBlocks.flatMap((candidate, index) =>
+        candidate?.type === "text" && candidate.lines_deleted === true && !candidate.lines?.length &&
+          carried.every(line => containsLine(candidate.bbox, line)) ? [index] : []);
+      if (destinations.length !== 1) continue;
+      const target = destinations[0];
+      const restored = carried.map(line => ({ ...line, spans: line.spans.map(span => ({ ...span, cross_page: false })) }));
+      currentBlocks[index] = { ...block, lines: block.lines.slice(0, first) };
+      nextBlocks[target] = { ...nextBlocks[target], lines: restored, lines_deleted: false };
+      moved = true;
+    }
+    if (moved) {
+      result.set(number, { ...page, para_blocks: currentBlocks });
+      result.set(number + 1, { ...nextPage, para_blocks: nextBlocks });
+    }
+  }
+  return result;
 }
 
 function layoutCache() {
@@ -38,14 +88,14 @@ function layoutCache() {
         request.onerror = () => reject(request.error);
       });
     },
-    async save(key, pages) {
+    async save(key, record) {
       const db = await database();
       await new Promise((resolve, reject) => {
         const transaction = db.transaction(store, "readwrite");
         transaction.oncomplete = resolve;
         transaction.onabort = () => reject(transaction.error);
         const layouts = transaction.objectStore(store);
-        if (pages) layouts.put(pages, key);
+        if (record) layouts.put(record, key);
         else layouts.delete(key);
       });
     }
@@ -59,6 +109,7 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
   const save = byId("mineru-save-token");
   const clear = byId("mineru-clear-token");
   const start = byId("mineru-start");
+  const model = byId("mineru-model");
   const stop = byId("mineru-stop");
   const local = byId("mineru-local");
   const status = byId("mineru-status");
@@ -67,8 +118,8 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
   let stored = false;
   let tokenRequest;
   let request;
-  let pages;
-  let usingMineru = false;
+  let layouts = new Map();
+  let activeModel = null;
   let applying;
 
   function update() {
@@ -76,18 +127,21 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
     const switching = Boolean(applying && applying === file);
     const busy = Boolean(request || tokenRequest) || switching;
     const entered = Boolean(input.value.trim());
-    start.disabled = !file?.fileId || busy || usingMineru || !pages && !configured && !entered;
-    start.textContent = pages ? "使用 MinerU 版式" : "解析当前 PDF";
+    const canParse = configured || entered;
+    const cached = layouts.has(model.value);
+    start.disabled = !file?.fileId || busy || activeModel === model.value || !cached && !canParse;
+    start.textContent = cached ? "使用 " + modelLabel(model.value) + " 版式" : "解析当前 PDF";
+    model.disabled = busy;
     input.disabled = busy;
     input.placeholder = configured ? "已保存，留空直接使用" : "";
     save.disabled = busy || !entered;
     clear.disabled = busy || !stored;
     stop.hidden = !request;
-    local.hidden = !usingMineru;
-    local.disabled = switching;
+    local.hidden = !activeModel;
+    local.disabled = busy;
   }
 
-  function manageToken(action, { token, file } = {}) {
+  function manageToken(action, { token, file, requestedModel } = {}) {
     const id = crypto.randomUUID();
     function fail() {
       if (tokenRequest?.id !== id) return;
@@ -96,19 +150,19 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
       status.textContent = "暂时无法操作已保存的 MinerU Token。";
       update();
     }
-    tokenRequest = { id, action, file, timer: setTimeout(fail, 8000) };
+    tokenRequest = { id, action, file, requestedModel, timer: setTimeout(fail, 8000) };
     update();
     try { host.postMessage({ type: "mineru-token", id, action, token }); }
     catch { fail(); }
   }
 
-  function saveToken(file) {
+  function saveToken(file, requestedModel) {
     const token = input.value.trim().replace(/^Bearer\s+/iu, "");
     if (!/^[!-~]{1,4096}$/u.test(token)) {
       status.textContent = "请输入 MinerU 账户中的 API Token。";
       return;
     }
-    manageToken("save", { token, file });
+    manageToken("save", { token, file, requestedModel });
   }
 
   function stopWaiting() {
@@ -120,19 +174,21 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
     update();
   }
 
-  async function use(file, next) {
+  async function use(file, nextModel) {
+    const pages = nextModel ? layouts.get(nextModel) : null;
+    const record = nextModel ? { active: nextModel, layouts: new Map(layouts) } : null;
     applying = file;
     update();
     try {
-      if (!await applyLayout(file, next) || file !== currentFile()) return;
-      usingMineru = Boolean(next);
+      if (!await applyLayout(file, restoreMineruPageBreaks(pages)) || file !== currentFile()) return;
+      activeModel = nextModel;
       let cached = true;
-      try { await cache.save(file.layoutKey, next); }
+      try { await cache.save(file.layoutKey, record); }
       catch (error) { console.warn(error); cached = false; }
       if (file !== currentFile()) return;
-      status.textContent = next ? "已应用 MinerU 精准解析结果" : "已切回本机解析";
+      status.textContent = nextModel ? "已应用 MinerU 精准解析结果（" + modelLabel(nextModel) + "）" : "已切回本机解析";
       if (!cached) status.textContent += "，无法更新本地解析缓存。";
-      if (next || !cached) notify(status.textContent);
+      if (nextModel || !cached) notify(status.textContent);
     } catch (error) {
       if (file === currentFile()) {
         status.textContent = "暂时无法切换 PDF 解析结果。";
@@ -144,13 +200,13 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
     }
   }
 
-  function startParse(file) {
+  function startParse(file, requestedModel) {
     const id = crypto.randomUUID();
-    request = { id, file };
-    status.textContent = "正在申请 MinerU 上传地址…";
+    request = { id, file, requestedModel };
+    status.textContent = "正在申请 MinerU 上传地址（" + modelLabel(requestedModel) + "）…";
     update();
     try {
-      host.postMessage({ type: "mineru-parse", id, fileId: file.fileId, digest: file.digest });
+      host.postMessage({ type: "mineru-parse", id, fileId: file.fileId, digest: file.digest, model: requestedModel });
     } catch {
       request = null;
       status.textContent = "暂时无法启动 MinerU 解析。";
@@ -158,26 +214,32 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
     }
   }
 
-  byId("mineru-form").addEventListener("submit", async event => {
-    event.preventDefault();
-    const file = currentFile();
-    if (!file?.fileId || start.disabled) return;
-    if (pages) {
-      await use(file, pages);
-      return;
-    }
+  function parseCurrent(file, requestedModel) {
+    if (!file?.fileId) return;
     if (file.size > 200_000_000 || file.pages > 200) {
       status.textContent = "MinerU 单个 PDF 最多支持 200 MB、200 页。";
       return;
     }
-    if (input.value.trim()) saveToken(file);
-    else startParse(file);
+    if (input.value.trim()) saveToken(file, requestedModel);
+    else startParse(file, requestedModel);
+  }
+
+  byId("mineru-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const file = currentFile();
+    if (!file?.fileId || start.disabled) return;
+    const requestedModel = model.value;
+    if (layouts.has(requestedModel)) {
+      await use(file, requestedModel);
+      return;
+    }
+    if (isModel(requestedModel)) parseCurrent(file, requestedModel);
   });
 
   host.addEventListener("message", async ({ data }) => {
     if (data?.type === "mineru-token-result") {
       if (data.id !== tokenRequest?.id) return;
-      const { action, file, timer } = tokenRequest;
+      const { action, file, requestedModel, timer } = tokenRequest;
       clearTimeout(timer);
       tokenRequest = null;
       stored = data.stored === true;
@@ -186,9 +248,9 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
         configured = data.configured === true;
         if (action !== "status") {
           input.value = "";
-          status.textContent = action === "save" ? "已加密保存 MinerU Token。" : "已清除 MinerU Token。";
+          status.textContent = action === "save" ? "已保存。" : "已清除。";
         }
-        if (action === "save" && file && file === currentFile()) startParse(file);
+        if (action === "save" && file && file === currentFile()) startParse(file, requestedModel);
       }
       update();
       return;
@@ -196,7 +258,7 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
     if (!request || data?.id !== request.id) return;
     if (data.type === "mineru-progress") status.textContent = data.status;
     if (data.type !== "mineru-result") return;
-    const { file } = request;
+    const { file, requestedModel } = request;
     request = null;
     if (file !== currentFile()) return;
     if (data.tokenUnavailable) {
@@ -205,8 +267,8 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
     }
     try {
       if (typeof data.error === "string" && data.error) throw new Error(data.error);
-      pages = parsePages(data.layout, file.pages);
-      await use(file, pages);
+      layouts.set(requestedModel, parsePages(data.layout, file.pages));
+      await use(file, requestedModel);
     } catch (error) {
       if (file !== currentFile()) return;
       status.textContent = error instanceof SyntaxError ? "MinerU 返回的版面格式无法读取。" : error.message;
@@ -218,6 +280,11 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
   clear.addEventListener("click", () => manageToken("clear"));
   local.addEventListener("click", () => use(currentFile(), null));
   input.addEventListener("input", update);
+  model.value = preferredModel();
+  model.addEventListener("change", () => {
+    if (isModel(model.value)) localStorage.setItem(modelPreference, model.value);
+    update();
+  });
   settings.hidden = false;
   manageToken("status");
   return {
@@ -227,11 +294,17 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
       update();
       try {
         const saved = await cache.read(file.layoutKey);
-        if (file !== currentFile() || !(saved instanceof Map) || !saved.size) return null;
-        pages = saved;
-        usingMineru = true;
-        status.textContent = "已恢复本地 MinerU 解析结果";
-        return pages;
+        if (file !== currentFile()) return null;
+        // Older releases stored a single Pipeline layout without a model label.
+        const cached = saved instanceof Map ? { active: "pipeline", layouts: new Map([["pipeline", saved]]) } : saved;
+        if (!isModel(cached?.active) || !(cached.layouts instanceof Map)) return null;
+        const pages = cached.layouts.get(cached.active);
+        if (!(pages instanceof Map) || !pages.size) return null;
+        layouts = cached.layouts;
+        activeModel = cached.active;
+        model.value = activeModel;
+        status.textContent = "已恢复本地 MinerU 解析结果（" + modelLabel(activeModel) + "）";
+        return restoreMineruPageBreaks(pages);
       } catch (error) {
         console.warn(error);
         return null;
@@ -242,8 +315,9 @@ export function initializeMineru(host, { currentFile, applyLayout, notify }) {
     },
     reset() {
       stopWaiting();
-      pages = null;
-      usingMineru = false;
+      layouts = new Map();
+      activeModel = null;
+      model.value = preferredModel();
       status.textContent = "";
       update();
     }

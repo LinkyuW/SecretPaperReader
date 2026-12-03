@@ -38,7 +38,7 @@ internal sealed partial class ReaderWindow
         if (IsDisposed) return;
         if (stealthEnabled && (resizeOwner != null || Control.MouseButtons != MouseButtons.None)) return;
         bool hide = stealthEnabled && Visible && WindowState != FormWindowState.Minimized &&
-            !choosingPdf && !pickingColor && !Bounds.Contains(Cursor.Position);
+            !choosingFile && !pickingColor && !Bounds.Contains(Cursor.Position);
         double opacity = hide ? 0 : visibleOpacity;
         if (Math.Abs(Opacity - opacity) > .001) Opacity = opacity;
     }

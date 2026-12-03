@@ -145,6 +145,7 @@ button svg {
 .viewport { grid-row: 2; min-height: 0; overflow: auto; scrollbar-color: var(--scroll) transparent; scrollbar-width: thin; }
 .viewport:focus-visible { outline: none; }
 .paper {
+  position: relative;
   width: calc(100% - 20px);
   max-width: 680px;
   min-height: calc(100% - 10px);
@@ -169,6 +170,48 @@ button svg {
 .paper > :last-child { margin-bottom: 0; }
 .paper ::selection { color: #172b24; background: #c5e5d4; }
 .pdf-highlight { color: inherit; background: #ffd83669; border-radius: .09em; }
+.pdf-note-overlay {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 auto;
+  height: 0;
+  pointer-events: none;
+}
+.pdf-note-marker {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: var(--note-marker-size);
+  height: var(--note-marker-size);
+  padding: 0 0 2px;
+  pointer-events: auto;
+  user-select: none;
+}
+.pdf-note-marker span {
+  position: relative;
+  width: 13px;
+  height: 11px;
+  border: 1px solid #705410;
+  border-radius: 3px;
+  background:
+    linear-gradient(#705410, #705410) center 3px / 7px 1px no-repeat,
+    linear-gradient(#705410, #705410) 2px 5px / 5px 1px no-repeat,
+    #ffdc4f;
+}
+.pdf-note-marker span::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  bottom: -2px;
+  width: 3px;
+  height: 3px;
+  border-right: 1px solid #705410;
+  border-bottom: 1px solid #705410;
+  background: #ffdc4f;
+  transform: rotate(45deg);
+}
+.pdf-note-marker:hover { filter: brightness(.92); }
+.pdf-note-marker:focus-visible { outline-offset: 0; }
 .inline-formula .katex { font-size: 1em; }
 .inline-formula .katex-mathml { user-select: none; }
 .original-symbol { display: inline; padding: 0; color: var(--muted); text-decoration: underline dotted; text-underline-offset: .15em; }
@@ -297,6 +340,25 @@ dialog {
 dialog::backdrop { background: #15271da0; }
 dialog header { display: flex; justify-content: flex-end; padding-bottom: 5px; }
 dialog canvas { display: block; width: 100%; height: auto; }
+#pdf-notes { width: 296px; padding: 10px 12px 13px; font-size: 13px; }
+#pdf-notes header { align-items: center; justify-content: space-between; }
+#pdf-note-text {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+#pdf-note-status { margin: 6px 0 0; color: var(--muted); }
+#pdf-note-status:empty { display: none; }
+#pdf-note-entries p { margin: 0; padding: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#pdf-note-entries p + p { border-top: 1px solid var(--line); }
+#mineru-settings .mineru-model-row { margin-top: 8px; }
 #page-jump { width: 238px; padding: 10px 12px 13px; font-size: 13px; }
 #page-jump header { align-items: center; justify-content: space-between; }
 #page-jump form label { color: var(--muted); }

@@ -6,8 +6,8 @@ import { initializeTranslationService } from "./translation-service.mjs";
 import { initializeAppearance } from "./appearance.mjs";
 import { initializeMineru } from "./mineru.mjs";
 import { englishBlock, initializePaperTranslation } from "./paper-translation.mjs";
-import { appendReadingText, createPdfHighlight, isHighlight, prepareTextLayer, readingHighlights,
-  selectedPageBoxes } from "./highlights.mjs";
+import { appendReadingText, createPdfHighlight, isHighlight, prepareTextLayer, readingHighlights, readPageNotes,
+  readingNoteAnchors, selectedPageBoxes } from "./highlights.mjs";
 import { capturePosition, positionAtEnd, readPosition, restorePosition, writePosition } from "./reading-position.mjs";
 
 const asset = path => new URL(path, import.meta.url).href;
@@ -23,7 +23,10 @@ const ui = {
   openPaperTranslation: byId("open-paper-translation"),
   number: byId("page-number"), total: byId("page-total"),
   drop: byId("drop-target"), menu: byId("context"), translate: byId("translate"), copy: byId("copy-text"),
-  highlight: byId("highlight"), status: byId("reader-status"),
+  highlight: byId("highlight"), status: byId("reader-status"), addNote: byId("add-pdf-note"), viewNotes: byId("view-pdf-notes"),
+  noteDialog: byId("pdf-notes"), noteTitle: byId("pdf-notes-title"), noteClose: byId("close-pdf-notes"),
+  noteForm: byId("pdf-note-form"), noteText: byId("pdf-note-text"), noteSave: byId("save-pdf-note"),
+  noteStatus: byId("pdf-note-status"), noteEntries: byId("pdf-note-entries"),
   menuPages: byId("context-pages"), menuView: byId("context-view"), menuToolbar: byId("context-toolbar"),
   translation: byId("translation"), translationLabel: byId("translation-label"),
   translated: byId("translation-text"), translationSource: byId("translation-source"),
@@ -40,7 +43,7 @@ let pageNumber = 1;
 let mode = "reading";
 let pageCache = new Map();
 let mineruPages;
-let originalSizer;
+let pageSizer;
 let snapshot = "";
 let translationRequest;
 let pinned = false;
@@ -49,8 +52,10 @@ let openedFile;
 let readingVersion;
 let positionFrame = 0;
 let selectedRange;
-let savingHighlight = false;
-let highlightCompletion;
+let selectedUnmapped = false;
+let noteDraft;
+let savingAnnotation = false;
+let annotationCompletion;
 let statusTimer;
 
 function element(tag, text, className) {
@@ -104,7 +109,7 @@ function rememberPosition() {
 }
 
 async function openPdf(file, handle = null, fileId = null) {
-  if (savingHighlight) return;
+  if (savingAnnotation) return;
   rememberPosition();
   const active = ++opening;
   rendering++;
@@ -119,7 +124,8 @@ async function openPdf(file, handle = null, fileId = null) {
   closeMenu();
   if (ui.figureDialog.open) ui.figureDialog.close();
   if (ui.pageJump.open) ui.pageJump.close();
-  originalSizer?.disconnect();
+  if (ui.noteDialog.open) ui.noteDialog.close();
+  pageSizer?.disconnect();
   const previous = loadingTask;
   loadingTask = null;
   pdf = null;
@@ -271,7 +277,9 @@ function appendMarkup(node, value, onMissing) {
 }
 
 function readingContent(blocks, canvas, geometry, highlights, bindings, showSource) {
+  const rendered = [];
   function appendText(node, block) {
+    rendered.push({ node, block });
     if (block.unmapped) node.dataset.unmappedText = "";
     if (!block.inline) {
       appendReadingText(node, block, highlights);
@@ -322,7 +330,82 @@ function readingContent(blocks, canvas, geometry, highlights, bindings, showSour
       bind(block, text);
     }
   }
-  return fragment;
+  return { fragment, rendered };
+}
+
+function mountNoteMarkers(frame, anchors, original) {
+  if (!anchors.length) return;
+  const size = 16;
+  const spacing = size + 1;
+  const overlay = element("div", "", "pdf-note-overlay");
+  overlay.style.setProperty("--note-marker-size", size + "px");
+  const markers = anchors.map(anchor => {
+    const button = element("button", "", "pdf-note-marker");
+    button.type = "button";
+    button.title = "查看笔记";
+    button.setAttribute("aria-label", "查看笔记");
+    button.setAttribute("aria-haspopup", "dialog");
+    const icon = element("span");
+    icon.setAttribute("aria-hidden", "true");
+    button.append(icon);
+    button.addEventListener("click", () => showNotes([anchor.note], "笔记"));
+    overlay.append(button);
+    return { ...anchor, button };
+  });
+  frame.prepend(overlay);
+
+  let request;
+  function position() {
+    request = 0;
+    if (!overlay.isConnected) return;
+    const frameRect = frame.getBoundingClientRect();
+    const scale = original ? frame.clientWidth / original.width : 1;
+    const maxLeft = Math.max(0, frame.clientWidth - size);
+    const maxTop = Math.max(0, frame.clientHeight - size);
+    const originalText = original?.layer.textDivs
+      .map(node => node.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+    const placed = [];
+    for (const { range, node, box, button } of markers) {
+      let right, center;
+      if (range) {
+        const text = range.getBoundingClientRect();
+        button.hidden = !text.height;
+        if (button.hidden) continue;
+        center = (text.top + text.bottom) / 2;
+        const remainder = range.cloneRange();
+        remainder.setStart(range.endContainer, range.endOffset);
+        remainder.setEnd(node, node.childNodes.length);
+        const obstructed = [...remainder.getClientRects()].some(rect =>
+          rect.width && rect.top <= center && rect.bottom >= center &&
+          rect.right > text.right + .5 && rect.left < text.right + size + 3);
+        right = obstructed ? maxLeft - 3 : text.right - frameRect.left;
+        center -= frameRect.top;
+      } else {
+        right = box.right * scale;
+        center = (box.top + box.bottom) / 2 * scale;
+        const lineY = center + frameRect.top;
+        for (const rect of originalText) {
+          const left = right + frameRect.left + 3;
+          if (rect.top <= lineY && rect.bottom >= lineY && rect.right > left && rect.left < left + size)
+            right = rect.right - frameRect.left;
+        }
+      }
+      const left = Math.round(Math.max(0, Math.min(maxLeft, right + 3)));
+      const desired = Math.round(Math.max(0, Math.min(maxTop, center - size / 2)));
+      const nearby = placed.filter(rect => Math.abs(rect.left - left) < spacing);
+      const top = [desired, ...nearby.flatMap(rect => [rect.top - spacing, rect.top + spacing])]
+        .sort((a, b) => Math.abs(a - desired) - Math.abs(b - desired))
+        .find(y => y >= 0 && y <= maxTop && nearby.every(rect => Math.abs(rect.top - y) >= spacing)) ?? desired;
+      button.style.left = left + "px";
+      button.style.top = top + "px";
+      placed.push({ left, top });
+    }
+  }
+  function schedule() {
+    if (!request && overlay.isConnected) request = requestAnimationFrame(position);
+  }
+  schedule();
+  return schedule;
 }
 
 function paintTranslatedBlock(binding, language) {
@@ -351,6 +434,7 @@ function applyReadingTranslation(state, binding, value) {
   const keepEnd = state.keepEnd && ui.viewport.scrollHeight - ui.viewport.clientHeight - ui.viewport.scrollTop <= 1;
   binding.value = value;
   paintTranslatedBlock(binding, paperTranslation.mode);
+  state.placeNotes?.();
   if (keepEnd) ui.viewport.scrollTop = ui.viewport.scrollHeight;
 }
 
@@ -368,6 +452,7 @@ function refreshReadingLanguage() {
       applyReadingTranslation(state, binding, value);
     }).finally(() => { binding.checkingCache = false; });
   }
+  state.placeNotes?.();
 }
 
 const translationService = initializeTranslationService(host);
@@ -400,7 +485,8 @@ const paperTranslation = initializePaperTranslation({
   onNotice: text => showStatus(text, 6500)
 });
 
-async function showOriginal(entry, page, geometry, text, scan, active) {
+async function showOriginal(entry, state, scan, active) {
+  const { page, geometry, text, notes } = state;
   const image = await pageCanvas(entry, page, geometry);
   if (active !== rendering) return;
   const frame = element("div", "", "original-page");
@@ -412,9 +498,15 @@ async function showOriginal(entry, page, geometry, text, scan, active) {
   if (scan) ui.paper.prepend(element("p", "这页缺少可提取的正文，已显示 PDF 原页。", "notice"));
 
   const { layer, resize } = prepareTextLayer(frame, selectable, page, geometry, text);
-  originalSizer = new ResizeObserver(resize);
-  originalSizer.observe(frame);
+  const anchors = notes.filter(note => note.boxes.length).map(note => ({ note, box: note.boxes.at(-1) }));
+  const placeNotes = mountNoteMarkers(frame, anchors, { width: geometry.width, layer });
+  pageSizer = new ResizeObserver(() => {
+    resize();
+    placeNotes?.();
+  });
+  pageSizer.observe(frame);
   await layer.render();
+  placeNotes?.();
   return frame;
 }
 
@@ -426,7 +518,7 @@ async function showPage({ keepPosition = false, atEnd = false, resume = null } =
   selectedRange = null;
   const number = pageNumber;
   const selectionMode = mode;
-  originalSizer?.disconnect();
+  pageSizer?.disconnect();
   closeMenu();
   closeTranslation();
   ui.viewport.setAttribute("aria-busy", "true");
@@ -439,24 +531,30 @@ async function showPage({ keepPosition = false, atEnd = false, resume = null } =
     if (active !== rendering) return;
     const geometry = page.getViewport({ scale: 1 });
     entry.text ??= page.getTextContent();
-    const text = await entry.text;
+    entry.annotations ??= page.getAnnotations({ intent: "display" }).catch(error => {
+      console.warn(error);
+      return [];
+    });
+    const [text, annotations] = await Promise.all([entry.text, entry.annotations]);
     if (active !== rendering) return;
-    const state = { page, geometry, text, bindings: [], keepEnd: atEnd || positionAtEnd(resume) || previousPage?.keepEnd };
+    const state = { page, geometry, text, bindings: [], notes: readPageNotes(annotations, geometry),
+      keepEnd: atEnd || positionAtEnd(resume) || previousPage?.keepEnd };
     let layout;
     if (selectionMode === "reading") layout = await pageLayout(entry, page, geometry, text);
     if (active !== rendering) return;
-    let content;
+    let content, noteSpans;
     if (layout?.hasText) {
       const hasFigures = layout.blocks.some(block => block.kind === "figure");
-      entry.highlights ??= readingHighlights(state).catch(error => {
+      entry.highlights ??= readingHighlights(state, annotations).catch(error => {
         console.warn(error);
         return null;
       });
-      const [canvas, highlights] = await Promise.all([
+      const [canvas, marks] = await Promise.all([
         hasFigures ? pageCanvas(entry, page, geometry) : null, entry.highlights
       ]);
       if (active !== rendering) return;
-      content = readingContent(layout.blocks, canvas, geometry, highlights, state.bindings, async box => {
+      noteSpans = marks?.noteSpans;
+      content = readingContent(layout.blocks, canvas, geometry, marks?.highlights, state.bindings, async box => {
         if (active !== rendering) return;
         if (!box) {
           ui.original.click();
@@ -485,9 +583,16 @@ async function showPage({ keepPosition = false, atEnd = false, resume = null } =
         for (const binding of state.bindings) binding.value ??= translations.get(binding.text);
       }
       ui.paper.classList.remove("original");
-      ui.paper.replaceChildren(content);
+      ui.paper.replaceChildren(content.fragment);
+      const anchors = readingNoteAnchors(content.rendered, noteSpans, text);
+      state.placeNotes = mountNoteMarkers(ui.paper, anchors);
+      if (state.placeNotes) {
+        pageSizer = new ResizeObserver(state.placeNotes);
+        pageSizer.observe(ui.paper);
+        void document.fonts.ready.then(state.placeNotes);
+      }
     } else {
-      state.frame = await showOriginal(entry, page, geometry, text, layout?.hasText === false, active);
+      state.frame = await showOriginal(entry, state, layout?.hasText === false, active);
     }
     if (active === rendering) {
       displayedPage = state;
@@ -543,7 +648,7 @@ function inputFile(file) {
     showStatus("请打开 PDF 格式的文件。");
     return;
   }
-  if (savingHighlight) return;
+  if (savingAnnotation) return;
   if (host?.postMessageWithAdditionalObjects) {
     try {
       host.postMessageWithAdditionalObjects({ type: "dropped-pdf" }, [file]);
@@ -554,7 +659,7 @@ function inputFile(file) {
 }
 
 function choosePdf() {
-  if (savingHighlight) return;
+  if (savingAnnotation) return;
   if (host) host.postMessage({ type: "open-pdf" });
   else ui.file.click();
 }
@@ -584,8 +689,12 @@ function openMenu(x, y, selected) {
     binding.translation && !binding.translation.hidden && selectedRange.intersectsNode(binding.translation));
   const includesUnmapped = selectedRange && [...ui.paper.querySelectorAll("[data-unmapped-text]")].some(node =>
     !node.hidden && selectedRange.intersectsNode(node));
+  selectedUnmapped = Boolean(includesUnmapped);
   ui.highlight.hidden = !snapshot || !displayedPage || includesTranslation || includesUnmapped;
-  ui.highlight.disabled = savingHighlight;
+  ui.highlight.disabled = savingAnnotation;
+  ui.addNote.hidden = !snapshot || !displayedPage || !openedFile || includesTranslation;
+  ui.addNote.disabled = savingAnnotation;
+  ui.viewNotes.hidden = !displayedPage?.notes.length;
   ui.translate.hidden = !snapshot || includesTranslation;
   ui.copy.hidden = !snapshot;
   ui.menuPages.hidden = Boolean(snapshot) || !pdf;
@@ -596,19 +705,49 @@ function openMenu(x, y, selected) {
   ui.menu.style.top = Math.max(6, Math.min(y, innerHeight - ui.menu.offsetHeight - 6)) + "px";
 }
 
-class SaveHighlightError extends Error {}
+function updateNoteEditor() {
+  ui.noteSave.disabled = savingAnnotation || !ui.noteText.value.trim();
+  ui.noteText.readOnly = savingAnnotation;
+  ui.noteClose.disabled = savingAnnotation;
+}
+
+function openNoteEditor() {
+  if (!openedFile || !displayedPage || !selectedRange || savingAnnotation || ui.noteDialog.open) return;
+  noteDraft = { state: displayedPage, range: selectedRange, exactText: selectedUnmapped ? snapshot : undefined };
+  closeMenu();
+  ui.noteTitle.textContent = "添加笔记";
+  ui.noteText.value = "";
+  ui.noteStatus.textContent = "";
+  ui.noteForm.hidden = false;
+  ui.noteEntries.hidden = true;
+  updateNoteEditor();
+  ui.noteDialog.showModal();
+  ui.noteText.focus();
+}
+
+function showNotes(notes, title) {
+  closeMenu();
+  if (!notes?.length || ui.noteDialog.open) return;
+  ui.noteTitle.textContent = title;
+  ui.noteForm.hidden = true;
+  ui.noteEntries.hidden = false;
+  ui.noteEntries.replaceChildren(...notes.map(note => element("p", note.contents)));
+  ui.noteDialog.showModal();
+}
+
+class SaveAnnotationError extends Error {}
 
 async function writePdf(file, bytes) {
   const writer = await file.handle.createWritable({ mode: "exclusive" });
   try {
     const current = await file.handle.getFile();
     if (current.size !== file.size || await digest(await current.arrayBuffer()) !== file.digest)
-      throw new SaveHighlightError("原 PDF 已在其他地方修改，请重新打开后再高光。");
+      throw new SaveAnnotationError("原 PDF 已在其他地方修改，请重新打开后再添加批注。");
     await writer.write(bytes);
     const beforeCommit = await file.handle.getFile();
     if (beforeCommit.size !== current.size || beforeCommit.lastModified !== current.lastModified ||
         await digest(await beforeCommit.arrayBuffer()) !== file.digest)
-      throw new SaveHighlightError("原 PDF 在保存时发生了变化，请重新打开后再试。");
+      throw new SaveAnnotationError("原 PDF 在保存时发生了变化，请重新打开后再试。");
     await writer.close();
   } catch (error) {
     try { await writer.abort(); } catch {}
@@ -616,40 +755,51 @@ async function writePdf(file, bytes) {
   }
 }
 
-async function saveHighlight() {
-  const state = displayedPage;
-  const range = selectedRange;
+async function saveAnnotation(selection, contents = "") {
   closeMenu();
-  if (savingHighlight || !state || !range) return;
+  const { state, range, exactText } = selection ?? {};
+  if (savingAnnotation || !state || !range) return;
   if (!openedFile) {
     showStatus("请打开本地 PDF，再把高光保存到原文件。");
+    return;
+  }
+  const report = message => {
+    if (contents && ui.noteDialog.open) ui.noteStatus.textContent = message;
+    else showStatus(message, 6500);
+  };
+  if (state !== displayedPage || ui.viewport.getAttribute("aria-busy") === "true") {
+    report("页面已改变，请重新选择文字。");
     return;
   }
   const source = openedFile;
   const document = pdf;
   const key = "pdfjs_internal_editor_" + crypto.randomUUID();
-  savingHighlight = true;
-  highlightCompletion = Promise.withResolvers();
-  showStatus("正在把高光保存到 PDF…", 0);
+  savingAnnotation = true;
+  annotationCompletion = Promise.withResolvers();
+  if (contents) {
+    updateNoteEditor();
+    ui.noteStatus.textContent = "正在保存笔记…";
+  } else showStatus("正在把高光保存到 PDF…", 0);
   let nextTask;
   try {
-    const boxes = await selectedPageBoxes(range, state);
-    if (!boxes.length) throw new SaveHighlightError("这段文字无法定位到原页，请切换到「原页」再选一次。");
+    const boxes = await selectedPageBoxes(range, state, exactText);
+    if (!boxes.length) throw new SaveAnnotationError("这段文字无法定位到原页，请切换到「原页」再选一次。");
     const permissions = await document.getPermissions();
     if (permissions && !permissions.includes(PermissionFlag.MODIFY_ANNOTATIONS))
-      throw new SaveHighlightError("这个 PDF 的权限设置限制了添加批注。");
-    const existing = (await state.page.getAnnotations({ intent: "display" })).filter(isHighlight).length;
-    const annotation = createPdfHighlight(boxes, state.geometry, state.page.pageNumber - 1);
+      throw new SaveAnnotationError("这个 PDF 的权限设置限制了添加批注。");
+    const existing = new Set((await state.page.getAnnotations({ intent: "display" })).filter(isHighlight).map(item => item.id));
+    const annotation = createPdfHighlight(boxes, state.geometry, state.page.pageNumber - 1, contents);
     document.annotationStorage.setValue(key, annotation);
     const bytes = await document.saveDocument();
-    if (bytes.length <= source.size) throw new SaveHighlightError("这个 PDF 无法写入高光批注。");
+    if (bytes.length <= source.size) throw new SaveAnnotationError("这个 PDF 无法写入批注。");
     const updatedDigest = await digest(bytes);
     nextTask = startPdf({ data: bytes.slice(), password: source.password });
     const updated = await nextTask.promise;
     const savedPage = await updated.getPage(state.page.pageNumber);
     const annotations = await savedPage.getAnnotations({ intent: "display" });
-    if (annotations.filter(isHighlight).length <= existing)
-      throw new SaveHighlightError("生成的 PDF 缺少这条高光，保存已取消。");
+    const saved = annotations.find(item => isHighlight(item) && !existing.has(item.id) &&
+      (!contents || item.popupRef && item.contentsObj?.str === contents));
+    if (!saved) throw new SaveAnnotationError("未能验证 PDF 批注，保存已取消。");
     await writePdf(source, bytes);
     readingVersion = updatedDigest;
     rememberPosition();
@@ -659,22 +809,24 @@ async function saveHighlight() {
     nextTask = null;
     pdf = updated;
     pageCache = new Map();
-    await paperTranslation.replaceDocument(updated, updatedDigest);
     source.size = bytes.length;
     source.digest = updatedDigest;
+    if (contents && ui.noteDialog.open) ui.noteDialog.close();
+    await paperTranslation.replaceDocument(updated, updatedDigest);
     await showPage({ keepPosition: true });
     previous?.destroy().catch(() => {});
-    showStatus("已保存到原 PDF");
+    showStatus(contents ? "笔记已保存到原 PDF" : "已保存到原 PDF");
   } catch (error) {
     console.warn(error);
-    showStatus(error instanceof SaveHighlightError ? error.message :
-      "无法写入原 PDF。请检查文件是否只读或被其他程序占用。", 6500);
+    report(error instanceof SaveAnnotationError ? error.message :
+      "无法写入原 PDF。请检查文件是否只读或被其他程序占用。");
   } finally {
     document.annotationStorage.remove(key);
     nextTask?.destroy().catch(() => {});
-    savingHighlight = false;
-    highlightCompletion.resolve();
-    highlightCompletion = null;
+    savingAnnotation = false;
+    annotationCompletion.resolve();
+    annotationCompletion = null;
+    if (contents) updateNoteEditor();
   }
 }
 
@@ -740,7 +892,7 @@ if (host) {
     if (event.data?.type === "page-key" && ui.menu.hidden && !document.querySelector("dialog[open]") &&
         (event.data.offset === -1 || event.data.offset === 1)) changePage(event.data.offset);
     if (event.data?.type === "pdf-open-error") showStatus(event.data.error);
-    if (event.data?.type !== "pdf-file" || savingHighlight) return;
+    if (event.data?.type !== "pdf-file" || savingAnnotation) return;
     try {
       const handle = event.additionalObjects?.[0];
       if (handle?.kind !== "file") throw new Error("Missing PDF file handle.");
@@ -755,7 +907,7 @@ const openAppearance = initializeAppearance(host);
 const mineru = initializeMineru(host, {
   currentFile: () => openedFile,
   async applyLayout(file, pages) {
-    while (highlightCompletion) await highlightCompletion.promise;
+    while (annotationCompletion) await annotationCompletion.promise;
     if (!file || openedFile !== file) return false;
     const resume = displayedPage && capturePosition(ui.viewport, ui.paper, pageNumber, mode);
     mineruPages = pages;
@@ -802,7 +954,20 @@ ui.viewport.addEventListener("scroll", () => {
 window.addEventListener("pagehide", rememberPosition);
 ui.menuView.addEventListener("click", closeMenu);
 ui.translate.addEventListener("click", startTranslation);
-ui.highlight.addEventListener("click", saveHighlight);
+ui.highlight.addEventListener("click", () => saveAnnotation({ state: displayedPage, range: selectedRange }));
+ui.addNote.addEventListener("click", openNoteEditor);
+ui.viewNotes.addEventListener("click", () => showNotes(displayedPage?.notes, "本页笔记"));
+ui.noteClose.addEventListener("click", () => ui.noteDialog.close());
+ui.noteDialog.addEventListener("cancel", event => {
+  if (savingAnnotation) event.preventDefault();
+});
+ui.noteDialog.addEventListener("close", () => { noteDraft = null; });
+ui.noteText.addEventListener("input", updateNoteEditor);
+ui.noteForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const contents = ui.noteText.value.trim();
+  if (contents) void saveAnnotation(noteDraft, contents);
+});
 ui.copy.addEventListener("click", () => {
   closeMenu();
   navigator.clipboard.writeText(snapshot).catch(() => {});

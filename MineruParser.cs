@@ -42,8 +42,10 @@ internal sealed class MineruParser
     }
 
     public async Task<string> Parse(string path, string digest, string token, IProgress<string> progress,
-        CancellationToken cancellation)
+        CancellationToken cancellation, string model = "pipeline")
     {
+        if (model != "pipeline" && model != "vlm")
+            throw new MineruException("请选择 Pipeline 或 VLM 解析方式。");
         if (!IsValidToken(token))
             throw new MineruException("请输入有效的 MinerU API Token。");
         if (digest == null || !Regex.IsMatch(digest, @"\A[a-f0-9]{64}\z"))
@@ -57,7 +59,7 @@ internal sealed class MineruParser
             if (!String.Equals(await FileDigest(file, cancellation).ConfigureAwait(false), digest, StringComparison.Ordinal))
                 throw new MineruException("磁盘上的 PDF 已变更，请重新打开后再解析。");
 
-            var input = new { files = new[] { new { name = "paper.pdf" } }, model_version = "pipeline",
+            var input = new { files = new[] { new { name = "paper.pdf" } }, model_version = model,
                 enable_formula = true, enable_table = true };
             var ticket = await ApiRequest<UploadTicket>(HttpMethod.Post, "file-urls/batch", token, input, cancellation)
                 .ConfigureAwait(false);
@@ -154,10 +156,10 @@ internal sealed class MineruParser
                         archive.Entries.FirstOrDefault(entry => entry.Name.EndsWith("_middle.json", StringComparison.Ordinal));
                     if (layout == null || layout.Length > MaxLayoutBytes)
                         throw new MineruException("MinerU 未返回可读取的论文版面数据。");
-                    using (var content = layout.Open())
                     using (var memory = new MemoryStream())
                     {
-                        await CopyLimited(content, memory, MaxLayoutBytes, cancellation).ConfigureAwait(false);
+                        using (var content = layout.Open())
+                            await CopyLimited(content, memory, MaxLayoutBytes, cancellation).ConfigureAwait(false);
                         return Encoding.UTF8.GetString(memory.ToArray()).TrimStart('\uFEFF');
                     }
                 }
