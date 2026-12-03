@@ -49,9 +49,9 @@ https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 #### 使用 MinerU 精准解析
 
 1. 登录 MinerU，在 API 管理中生成 API Token。[MinerU 官网](https://mineru.net/) · [MinerU API 文档](https://mineru.net/apiManage/docs)
-2. 打开要解析的 PDF，在「设置 → PDF 解析（MinerU 精准）」填入 Token。点「保存」可在当前 Windows 用户下长期保存，点「清除」可删除。
-3. 在「解析方式」选择 **Pipeline**（默认）或 **VLM**，点「解析当前 PDF」。这一步会把当前 PDF 上传到 MinerU，应用支持最多 200 MB、200 页的文件。等待期间可点「停止等待」。解析完成后，小窗会用 PDF.js 对照能定位的文字和符号。
-4. 两种结果分别缓存在本机。点「切回本机解析」可恢复 PDF.js 重排，同时清除当前论文的 MinerU 版面缓存。
+2. 打开要解析的 PDF，在「设置 → PDF 解析（MinerU 精准）」填入api。点「保存」可在当前 Windows 用户下长期保存，点「清除」可删除。
+3. 在「解析方式」选择 **Pipeline**（默认）或 **VLM**，点「解析当前 PDF」。这一步会把当前 PDF 上传到 MinerU，应用支持最多 200 MB、200 页的文件。等待期间可点「停止等待」。
+4. 两种结果分别缓存在本机。点「切回本机解析」可恢复默认解析方式，同时清除当前论文的 MinerU 版面缓存。
 
 #### 划词翻译、全文翻译和缓存
 
