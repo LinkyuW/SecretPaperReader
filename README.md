@@ -26,6 +26,42 @@ https://github.com/user-attachments/assets/59dd14e0-a262-4f4d-8859-35a210a5300e
 3. 用 `Ctrl+,` 打开设置，试试取色和透明度。拖动窗口边缘或角落可以调整大小，拖顶部空白处可以移动窗口。
 4. 把鼠标移到右上角可找到最小化、最大化和关闭区域。「隐身与快捷键」里可开启隐身模式，默认按 `Shift+F` 立即退出。
 
+### 功能使用指南
+
+#### 打开论文、翻页和续读
+
+- 点「打开 PDF」、按 `Ctrl+O`，或把本地 PDF 拖到小窗。「阅读」把正文和插图重排到窄窗口，点击插图可放大。「原页」保留 PDF 版面，适合查看公式、表格和扫描页。
+- 用 `←`、`→` 翻页，用 `↑`、`↓` 滚动。在阅读区右键也可选「上一页」「下一页」或「跳转到页码」。翻回上一页时会从页尾接着读。
+- 重新打开同一份论文会恢复页码、页内位置和阅读模式，同时加载已缓存的译文和 MinerU 版式。
+
+#### 添加高光和笔记
+
+- **高光。** 选中原文，右键点「高光并保存到 PDF」。高光会写入原 PDF。
+- **笔记。** 选中原文，右键点「添加笔记」，输入内容后点「保存到 PDF」。备注和高光一起写入原 PDF。点高光右侧的黄色小气泡可打开那条笔记，也可以在阅读区空白处右键选「本页笔记」。
+- 双语模式里的气泡跟随原文。纯中文模式可从「本页笔记」查看。重排文字无法定位时，切到「原页」重新选中文字。写回批注需要原 PDF 有写入权限。
+
+#### 调整颜色、透明度和隐身
+
+- **取色。** 用齿轮或 `Ctrl+,` 打开「设置」，点「屏幕取色」，然后在屏幕上单击想要的颜色。按 `Esc` 可取消，也可在「背景颜色」输入 `#RRGGBB` 色值。
+- **透明度。** 拖动「窗口不透明度」滑块，数值越低越透。点「恢复默认」可还原颜色和不透明度。
+- **窗口和工具栏。** 拖顶部空白处移动小窗，拖边缘或角落缩放。点「置顶」让小窗保持在其他窗口上方。取消勾选「显示工具栏」可隐藏工具栏，在阅读区右键可重新显示。
+- **隐身和快速退出。** 在「设置 → 隐身与快捷键」勾选「开启隐身模式」。鼠标移出小窗时隐藏，移回原位置时显示。默认全局退出键为 `Shift+F`，修改组合后点「应用」。
+
+#### 使用 MinerU 精准解析
+
+1. 登录 MinerU，在 API 管理中生成 API Token。[MinerU 官网](https://mineru.net/) · [MinerU API 文档](https://mineru.net/apiManage/docs)
+2. 打开要解析的 PDF，在「设置 → PDF 解析（MinerU 精准）」填入 Token。点「保存」可在当前 Windows 用户下长期保存，点「清除」可删除。
+3. 在「解析方式」选择 **Pipeline**（默认）或 **VLM**，点「解析当前 PDF」。这一步会把当前 PDF 上传到 MinerU，应用支持最多 200 MB、200 页的文件。等待期间可点「停止等待」。解析完成后，小窗会用 PDF.js 对照能定位的文字和符号。
+4. 两种结果分别缓存在本机。点「切回本机解析」可恢复 PDF.js 重排，同时清除当前论文的 MinerU 版面缓存。
+
+#### 划词翻译、全文翻译和缓存
+
+- **划词翻译。** 选中英文，右键点「在线翻译成简体中文」。可在译文窗口一键复制。
+- **全文翻译。** 在阅读区右键选「全文翻译」，点「开始全文翻译」。可在「原文」「全中文」「中英对照」之间切换，中英对照按段落配对。可随时暂停和继续，未译段落会先显示原文。
+- **MyMemory 是什么？** 它是小窗默认使用的在线翻译记忆库和翻译 API，无需填写 API Key 即可使用服务方提供的免费额度。可在「全文翻译 → 免费额度设置」选填邮箱以提高额度，邮箱会随请求发给 MyMemory。[MyMemory 官网](https://mymemory.translated.net/) · [API 说明](https://mymemory.translated.net/doc/spec.php)
+- **换用 Azure。** 在「全文翻译 → 翻译服务」选择 Azure AI Translator，填写自己的 Translator API Key 和资源区域，全局资源可留空区域。点「应用 Azure Key」后可用于划词和全文翻译，Key 仅在本次运行中保留。[Azure AI Translator 官方文档](https://learn.microsoft.com/azure/ai-services/translator/)
+- **译文缓存。** 在线翻译会发送选中文字或待译段落，全文译文保存在本机。重开同一份 PDF 或换用翻译服务后，已有译文仍可使用。在「全文翻译 → 译文缓存」可选「清除本篇」或「清除全部」。
+
 ### 从源码构建
 
 需要 Windows PowerShell、Node.js 22 或更新版本，以及用于运行程序的 Microsoft Edge WebView2 Runtime。构建脚本会下载固定版本的 PDF.js、KaTeX 和 WebView2 SDK，再用 Windows 自带的 .NET Framework C# 编译器生成单个 EXE。
@@ -54,6 +90,42 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 3. Press `Ctrl+,` to open Settings and try the screen color picker or opacity control. Drag an edge or corner to resize, or drag the blank strip at the top to move the window.
 4. Hover at the top right to find the minimize, maximize, and close controls. Enable stealth mode in the shortcuts settings. The default quick-exit shortcut is `Shift+F`.
 
+
+### Feature guide
+
+#### Open a paper, turn pages, and resume reading
+
+- Click 「打开 PDF」 (Open PDF), press `Ctrl+O`, or drag a local PDF into the window. 「阅读」 (Reading) reflows the text and figures for a narrow window. Click a figure to enlarge it. 「原页」 (Original page) preserves the PDF layout for equations, tables, and scanned pages.
+- Use `←` and `→` to turn pages and `↑` and `↓` to scroll. Right-click the reading area for previous page, next page, and jump-to-page commands. When you go back a page, the reader lands at the end of it.
+- Reopen the same PDF to restore the page, scroll position, and reading mode. Cached translations and the last applied MinerU layout load with the paper.
+
+#### Add highlights and notes
+
+- **Highlight.** Select original text, right-click, and choose 「高光并保存到 PDF」 (Highlight and save to PDF). The highlight is written to the original file.
+- **Add a note.** Select original text, right-click 「添加笔记」 (Add note), enter your note, and click 「保存到 PDF」 (Save to PDF). Click the yellow bubble beside the highlight to read the note, or right-click a blank spot and select 「本页笔记」 (Page notes).
+- In bilingual view the bubble follows the original text. Use Page notes in Chinese-only view. If a reflowed selection cannot be located in the original PDF, switch to Original page and select it again. The original file must be writable to save annotations.
+
+#### Set the window color, opacity, and stealth mode
+
+- **Match a screen color.** Open Settings with the gear button or `Ctrl+,`. Click 「屏幕取色」 (Pick screen color), then click a color on your screen. Press `Esc` to cancel, or enter a `#RRGGBB` value in 「背景颜色」 (Background color).
+- **Adjust opacity.** Drag the 「窗口不透明度」 (Window opacity) slider. A lower value makes the window more transparent. 「恢复默认」 (Restore defaults) resets the color and opacity.
+- **Move, resize, or pin.** Drag the blank strip at the top to move the window and an edge or corner to resize. Click 「置顶」 (Always on top) to pin it above other windows. Uncheck 「显示工具栏」 (Show toolbar) to hide it, and right-click the reading area to bring it back.
+- **Stealth and quick exit.** In Settings, open 「隐身与快捷键」 (Stealth and shortcuts) and check 「开启隐身模式」 (Enable stealth mode). The window hides when the pointer leaves and reappears when it returns. The default global exit shortcut is `Shift+F`. To change it, choose a combination and click 「应用」 (Apply).
+
+#### Set up MinerU for complex PDFs
+
+1. Sign in to MinerU and generate an API token in its API management page. [MinerU website](https://mineru.net/) · [MinerU API documentation](https://mineru.net/apiManage/docs)
+2. Open a PDF and enter the token under 「设置 → PDF 解析（MinerU 精准）」 (Settings → PDF Parsing). Use 「保存」 (Save) to keep it for the current Windows user or 「清除」 (Clear) to remove it.
+3. Choose **Pipeline** (default) or **VLM**, then click 「解析当前 PDF」 (Parse current PDF). This uploads the PDF to MinerU. The app accepts files up to 200 MB and 200 pages. Click 「停止等待」 (Stop waiting) if needed. After parsing, the reader checks the PDF.js text layer for text and symbols it can locate.
+4. Results are cached on your computer for each mode. Click 「切回本机解析」 (Switch back to local parsing) to return to PDF.js reflow and clear this paper's MinerU layout cache.
+
+#### Translate a selection or a full paper
+
+- **Translate a selection.** Select English text and right-click 「在线翻译成简体中文」 (Translate to Simplified Chinese). You can copy the result from the translation panel.
+- **Translate the full paper.** Right-click the reading area, choose 「全文翻译」 (Full-text translation), and click 「开始全文翻译」 (Start translation). Switch among Original, Chinese only, and Bilingual, which pairs English and Chinese paragraph by paragraph. You can pause and resume. Pending paragraphs show the original text.
+- **What is MyMemory?** It is the reader's default online translation memory and translation API. It works without an API key within the service's free quota. Under Full-text translation, open 「免费额度设置」 (Free quota settings) to optionally send your email address to MyMemory with requests for a higher quota. [MyMemory website](https://mymemory.translated.net/) · [API documentation](https://mymemory.translated.net/doc/spec.php)
+- **Use Azure AI Translator.** Under 「全文翻译 → 翻译服务」 (Full-text translation → Translation provider), select Azure AI Translator. Enter the API key and region from your Translator resource. Leave the region blank for a global resource. Click 「应用 Azure Key」 (Apply Azure Key) to enable it for selection and full-text translation. The key is kept for the current session. [Azure AI Translator documentation](https://learn.microsoft.com/azure/ai-services/translator/)
+- **Manage the translation cache.** The provider receives the selected text or paragraphs to translate. Full-text translations are stored locally and stay available when you reopen the PDF or switch providers. Under Full-text translation, open 「译文缓存」 (Translation cache) to clear this paper or all papers.
 
 ### Build from source
 
